@@ -4,17 +4,17 @@ Status: **Phases 0–6 built** (6 = clips, deployed 2026-11-17). Waiting on live
 
 ## Goal
 
-An **admin** in a Tank can record it. Every FishTank **account** can watch the recording
-afterwards until it is **automatically wiped 7 days** after it ends.
+An **admin** in a Tank can record it and choose its audience. The original implementation
+plan below predates restricted audiences and quotas. See the [current recording settings](../README.md#recording-optional).
 
 | Rule | Decision |
 |---|---|
 | Who can start/stop recording | Admins only, and only in a Tank they are in. Enforced on the server, and the button is hidden for everyone else. |
-| Who can watch recordings | Every signed-in account (members and admins), whether or not they were in the Tank. **Not guests**: they are temporary and limited to their one Tank by the guest API allowlist. |
+| Who can watch recordings | All accounts by default, accounts in the Tank at the start, or the recording admin and selected friends. The list is fixed at start. Temporary guests have no personal playback. |
 | How long recordings live | 7 days from when the recording **ends** (`RECORDING_KEEP_DAYS=7`), then the file and its row are deleted. Admins can delete earlier. No way to extend. |
 | Who knows it is recording | Everyone in the Tank sees a red **REC** badge and a toast naming the admin who started it. People opening an invite link are told before joining. |
-| Watch together in a Tank | Every finished recording can be played in any open Tank, from the Tank browser's Recordings page, so everyone in it watches together, guests included. Accounts can also send one to open there by itself (Phase 5). |
-| Clips | While a Tank is recorded, any account in it (not guests) can save the last 60 s as a clip, kept and wiped like recordings (Phase 6). |
+| Watch together in a Tank | Only unrestricted recordings can be played in shared Tanks. Everyone present sees the screen, including guests. |
+| Clips | Accounts in the Tank with replay access may clip the last minute. Clips inherit the recording's audience. |
 | Off by default | `RECORDING_ENABLED=false`. Nothing below runs (no recorder container work, no Neko broadcast settings) until a server owner turns it on. |
 
 ---

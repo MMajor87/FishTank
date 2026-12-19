@@ -34,14 +34,18 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
       }
       return !c;
     });
-  // The iframe src is fixed once: refetching issues new tickets, and changing src would reload Neko.
+  // Keep the same iframe across updates except when a handoff requires a new Neko session.
   const [src, setSrc] = useState<string | null>(null);
+  const sessionRole = useRef<TankDetail['role']>(undefined);
 
   const load = () =>
     api.tank(id).then(
       (d) => {
         setDetail(d);
-        if (d.embedUrl) setSrc((s) => s ?? d.embedUrl!);
+        if (d.embedUrl && sessionRole.current !== d.role) {
+          sessionRole.current = d.role;
+          setSrc(d.embedUrl);
+        }
       },
       (e) => e instanceof ApiError && e.status === 404 && setNotFound(true),
     );
@@ -67,7 +71,11 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
   }, [id, status]);
 
   useRealtimeEvent((e) => {
-    if (e.type === 'connected' && status === 'open') sendRealtime({ type: 'tank.join', tankId: id });
+    if (e.type === 'connected' && status === 'open') {
+      sendRealtime({ type: 'tank.join', tankId: id });
+      load();
+    }
+    if (e.type === 'tank.updated' && e.tankId === id && e.reconnect) sessionRole.current = undefined;
     if ((e.type === 'tank.updated' || e.type === 'tank.closed' || e.type === 'tank.recording') && e.tankId === id) load();
     if (e.type === 'tank.removed' && e.tankId === id) setRemoved(true);
     if (e.type === 'friends.changed') loadRelations();
@@ -147,7 +155,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
           title={collapsed ? 'Show room panel' : 'Hide room panel'}
         >
           <span aria-hidden>{collapsed ? '‹' : '›'}</span>
-          <span className="sr-only">{collapsed ? 'Show room panel' : 'Hide room panel'}</span>
+          <span className="sr-only rail-label">{collapsed ? 'Show room panel' : 'Hide room panel'}</span>
         </button>
         {collapsed && rec?.active && <span className="rec-dot rail-rec" title="Being recorded" />}
         {collapsed && (
@@ -179,7 +187,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
           <Members detail={detail} me={me} tankId={id} isHost={isHost} rel={rel} onChange={load} onFriendsChange={loadRelations} />
         </SideCard>
 
-        {rec && (rec.active || rec.canRecord) && <RecordingCard tankId={id} rec={rec} onChange={load} />}
+        {rec && (rec.active || rec.canRecord) && <RecordingCard tankId={id} rec={rec} friends={rel?.friends ?? []} onChange={load} />}
 
         {rec?.canShare && <WatchTogetherCard tankId={id} rec={rec} guests={(detail.members ?? []).filter((m) => m.isGuest).length} />}
 
@@ -221,7 +229,9 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
  * Recording (admins): start with an optional timer, change the timer, stop. Everyone else in the
  * Tank sees that it's being recorded, by whom and until when.
  */
-function RecordingCard({ tankId, rec, onChange }: { tankId: string; rec: TankRecording; onChange: () => void }) {
+function RecordingCard({ tankId, rec, friends, onChange }: { tankId: string; rec: TankRecording; friends: Relations['friends']; onChange: () => void }) {
+  const [audience, setAudience] = useState('all');
+  const [selected, setSelected] = useState<string[]>([]);
   const [choice, setChoice] = useState<TimerChoice>('none');
   const [at, setAt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -277,16 +287,31 @@ function RecordingCard({ tankId, rec, onChange }: { tankId: string; rec: TankRec
         ) : (
           <>
             <p className="muted small">
-              Everyone in the Tank sees that it's being recorded. Every account can watch the recording for {rec.keepDays}{' '}
-              {rec.keepDays === 1 ? 'day' : 'days'} after it ends, then it's deleted.
+              Everyone sees the recording notice. Recordings and clips are kept for up to {rec.keepDays} days.
             </p>
+            <label>Who can replay this?
+              <select value={audience} onChange={e => setAudience(e.target.value)}>
+                <option value="all">All accounts and shared Tanks</option>
+                <option value="participants">Accounts here at the start</option>
+                <option value="friends">Me and selected friends</option>
+              </select>
+            </label>
+            {audience === 'friends' && <div className="stack">
+              {!friends.length && <small>Add a friend first.</small>}
+              {friends.map(f => <label className="row" key={f.id}>
+                <input type="checkbox" checked={selected.includes(f.id)}
+                  onChange={e => setSelected(e.target.checked ? [...selected, f.id] : selected.filter(id => id !== f.id))} />
+                {f.displayName} (@{f.username})
+              </label>)}
+            </div>}
+            {audience !== 'all' && <p className="small muted">The audience is fixed when recording starts. Clips use the same audience. Shared playback is disabled.</p>}
             <TimerPicker choice={choice} at={at} onChoice={setChoice} onAt={setAt} />
             <button
               className="rec-btn"
-              disabled={busy}
+              disabled={busy || (audience === 'friends' && !selected.length)}
               onClick={() => {
                 const stopAt = picked(Date.now());
-                if (stopAt !== undefined) void run(() => api.startRecording(tankId, stopAt));
+                if (stopAt !== undefined) void run(() => api.startRecording(tankId, stopAt, audience === 'friends' ? selected : audience));
               }}
             >
               <span className="rec-dot" aria-hidden /> {busy ? 'Starting…' : 'Record'}
@@ -365,7 +390,7 @@ function RecordingCard({ tankId, rec, onChange }: { tankId: string; rec: TankRec
 }
 
 /**
- * Watch together: every finished recording is on the Tank's own Recordings page (its bookmarks bar),
+ * Watch together: unrestricted finished recordings appear on the Tank's Recordings page,
  * so whoever has control can play one on the Tank's screen for everyone here, guests included.
  * "Open in Tank" sends one there from this panel, and it opens by itself if that page is open.
  */
@@ -378,7 +403,7 @@ function WatchTogetherCard({ tankId, rec, guests }: { tankId: string; rec: TankR
 
   const loadAll = () => {
     api.recordings().then(
-      (r) => setAll(r.recordings.filter((x) => x.status === 'ready')),
+      (r) => setAll(r.recordings.filter((x) => x.status === 'ready' && !x.restricted)),
       () => setAll([]),
     );
   };
@@ -407,7 +432,7 @@ function WatchTogetherCard({ tankId, rec, guests }: { tankId: string; rec: TankR
   return (
     <SideCard id="watch" title="Watch together">
       <p className="muted small">
-        Every recording can be played on the Tank's screen for everyone here{guests > 0 ? ', guests included' : ''}. In the Tank's browser,
+        Unrestricted recordings can be played for everyone here{guests > 0 ? ', guests included' : ''}. In the Tank's browser,
         click <strong>Recordings</strong> on the bookmarks bar (or go to <code>{rec.tankUrl}</code>) and pick one.
       </p>
       {all === null ? (
@@ -496,7 +521,7 @@ function Members({
   return (
     <div className="group">
       <h3>In this Tank ({members.length})</h3>
-      {canBefriend && <p className="muted small">Right-click someone to add them as a friend.</p>}
+      {canBefriend && <p className="muted small desktop-hint">Right-click someone to add them as a friend.</p>}
       <ul className="people">
         {members.map((m) => (
           <li key={m.id} onContextMenu={(e) => openMenu(e, m)} tabIndex={m.id === me || m.isGuest || rel === null ? undefined : 0}>
@@ -508,6 +533,22 @@ function Members({
             </span>
             {m.role === 'host' && <span className="badge">host</span>}
             {m.isGuest && <span className="badge" title="No account: watch only, removed when they leave">guest</span>}
+            {m.id !== me && !m.isGuest && rel && ['none', 'received'].includes(relationTo(rel, m.id)) && (
+              <button className="small-btn touch-friend" onClick={() => befriend(m, relationTo(rel, m.id))}>
+                {relationTo(rel, m.id) === 'received' ? 'Accept friend request' : 'Add friend'}
+              </button>
+            )}
+            {isHost && !m.isGuest && m.role !== 'host' && (
+              <button className="link small" onClick={async () => {
+                if (!confirm(`Make ${m.displayName} the host? You will both reconnect. Friend drop-in will turn off. Existing invitations stay valid.`)) return;
+                try {
+                  await api.transferHost(tankId, m.id);
+                  onChange();
+                } catch (e) {
+                  setNote({ text: e instanceof ApiError ? e.message : 'Could not transfer this Tank', error: true });
+                }
+              }}>Make host</button>
+            )}
             {isHost && m.role !== 'host' && (
               <button
                 className="link danger small"
@@ -608,11 +649,14 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
   const [link, setLink] = useState<{ id: string; link: string; code: string; maxUses: number } | null>(null);
   const [codes, setCodes] = useState<TankCode[]>([]);
   const loadCodes = () => api.tankCodes(tankId).then((r) => setCodes(r.codes), () => {});
+  useRealtimeEvent(e => { if (e.type === 'party.changed') loadCodes(); });
   // Members change when someone uses a link, so refresh the use counts with them.
   useEffect(() => {
     loadCodes();
   }, [tankId, detail.members?.length]);
   const [maxUses, setMaxUses] = useState(1);
+  const [audience, setAudience] = useState('members');
+  const [delivery, setDelivery] = useState('');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 
@@ -702,7 +746,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
 
       <div className="group">
         <h3>Invite link</h3>
-        <p className="muted small">Works for people without a FishTank account too: they sign up with it and land in this Tank.</p>
+        <p className="muted small">Regular links also let people watch as temporary guests.</p>
         <div className="row">
           <select value={maxUses} onChange={(e) => setMaxUses(Number(e.target.value))} aria-label="How many people can use it">
             <option value={1}>1 person</option>
@@ -712,6 +756,26 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
           </select>
           <button onClick={makeLink}>Create link</button>
         </div>
+        {detail.canAnnounce && detail.tank.status === 'open' && <div className="stack">
+          <label>Discord invite
+            <select value={audience} onChange={e => setAudience(e.target.value)}>
+              <option value="members">Signed-in members only</option>
+              <option value="guests">Members and guests</option>
+            </select>
+          </label>
+          <button disabled={delivery === 'Sending…'} onClick={async () => {
+            if (!confirm(`Post an invite to Discord for ${audience === 'members' ? 'signed-in members' : 'anyone with the link'}? Maximum uses: ${maxUses}.`)) return;
+            setDelivery('Sending…');
+            try {
+              await api.discordInvite(tankId, audience, maxUses);
+              setDelivery('Invite sent to Discord.');
+              loadCodes();
+            } catch (e) {
+              setDelivery(e instanceof ApiError ? e.message : 'Could not send invite.');
+            }
+          }}>Send invite to Discord</button>
+          {delivery && <p className="small" role="status">{delivery}</p>}
+        </div>}
         {link && (
           <div className="fresh">
             <div className="mono">{link.code}</div>
@@ -737,6 +801,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
             <ul className="people">
               {codes.map((c) => (
                 <li key={c.id}>
+                  {c.discord && <span className="badge">Discord · {c.discord === 'members' ? 'members' : 'guests allowed'}</span>}
                   <span className="person mono small">…{c.hint ?? '????'}</span>
                   <span className="muted small">
                     {c.uses}/{c.maxUses} used

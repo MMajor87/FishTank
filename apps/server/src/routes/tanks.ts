@@ -2,12 +2,13 @@ import type { FastifyInstance } from 'fastify';
 import { requireUser, type RouteCtx } from '../app.ts';
 import { tankPathPrefix } from '../orchestrator.ts';
 import { TankError } from '../tanks.ts';
+import { maintenanceEnabled, recordActivity } from '../activity.ts';
 
 const UUID = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: UUID } } } as const;
 type IdParams = { Params: { id: string } };
 
-export async function tankRoutes(app: FastifyInstance, { config, tanks, recordings }: RouteCtx) {
+export async function tankRoutes(app: FastifyInstance, { config, tanks, recordings, db }: RouteCtx) {
   app.addHook('preHandler', requireUser);
 
   /** Member-only access to a Tank; 404 for non-members so Tank ids can't be probed. */
@@ -18,7 +19,7 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     return { tank, role };
   };
 
-  app.get('/tanks', async (req) => ({ tanks: tanks.listFor(req.user!.id) }));
+  app.get('/tanks', async (req) => ({ tanks: tanks.listFor(req.user!.id), maintenance: maintenanceEnabled(db) }));
 
   app.get<IdParams>('/tanks/:id/preview', { schema: { params: idParams } }, async (req, reply) => {
     const jpeg = tanks.previewFor(req.params.id, req.user!.id);
@@ -32,6 +33,18 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     '/tanks/:id/join',
     { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } }, schema: { params: idParams } },
     async (req) => ({ tankId: tanks.joinAsFriend(req.params.id, req.user!.id) }),
+  );
+
+  app.post<IdParams & { Body: { userId: string } }>(
+    '/tanks/:id/host',
+    { schema: { params: idParams, body: { type: 'object', required: ['userId'], additionalProperties: false,
+      properties: { userId: { type: 'string', pattern: UUID } } } } },
+    async req => {
+      memberOf(req.params.id, req.user!.id);
+      await tanks.transferHost(req.params.id, req.user!.id, req.body.userId);
+      recordActivity(db, req.user!.username, 'Transferred host', `${req.params.id} → ${req.body.userId}`);
+      return { ok: true };
+    },
   );
 
   app.patch<IdParams & { Body: { friendsCanJoin: boolean } }>(
@@ -49,7 +62,7 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     },
   );
 
-  app.post<{ Body: { name: string } }>(
+  app.post<{ Body: { name: string; startUrl?: string; screen?: string; friendsCanJoin?: boolean } }>(
     '/tanks',
     {
       config: { rateLimit: { max: 10, timeWindow: '10 minutes' } },
@@ -58,14 +71,19 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
           type: 'object',
           required: ['name'],
           additionalProperties: false,
-          properties: { name: { type: 'string', minLength: 1, maxLength: 40 } },
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 40 },
+            startUrl: { type: 'string', maxLength: 2048 },
+            screen: { enum: ['854x480@24', '1280x720@24', '1280x720@30', '1920x1080@30'] },
+            friendsCanJoin: { type: 'boolean' },
+          },
         },
       },
     },
     async (req, reply) => {
       const name = req.body.name.trim();
       if (!name) throw new TankError('Give your Tank a name', 400);
-      const tank = tanks.create(req.user!.id, name);
+      const tank = tanks.create(req.user!.id, name, req.body);
       return reply.code(201).send({ tank: { id: tank.id, name: tank.name, status: tank.status } });
     },
   );
@@ -93,6 +111,7 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
         friendsCanJoin: !!tank.friends_can_join,
       },
       role,
+      canAnnounce: role === 'host' && app.parties.canPost(me.role),
       members: tanks.members(tank.id),
       pendingInvitees: role === 'host' ? tanks.pendingInviteeIds(tank.id) : [],
       // null when recording is off. Everyone in the Tank sees when it's being recorded.
@@ -107,7 +126,9 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     const isHost = tank?.host_id === me.id;
     if (!tank || (!isHost && me.role !== 'admin' && !tanks.role(tank.id, me.id))) throw new TankError('Tank not found', 404);
     if (!isHost && me.role !== 'admin') throw new TankError('Only the host can drain the Tank', 403);
-    await tanks.close(tank.id, isHost ? 'drained by host' : 'closed by an admin');
+    if (await tanks.close(tank.id, isHost ? 'drained by host' : 'closed by an admin')) {
+      recordActivity(db, me.username, isHost ? 'Drained Tank' : 'Closed Tank as admin', tank.id);
+    }
     return { ok: true };
   });
 

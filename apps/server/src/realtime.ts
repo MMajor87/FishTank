@@ -15,11 +15,13 @@ export interface Connection {
 type Summary = { id: string; username: string; displayName: string };
 
 export type RealtimeEvent =
+  | { type: 'party.changed'; text?: string }
   | { type: 'hello'; user: Summary }
   | { type: 'presence'; userId: string; online: boolean }
   | { type: 'friends.changed'; reason?: 'request' | 'accepted'; by?: Summary }
   | { type: 'tank.invite'; invite: { id: string; tank: { id: string; name: string }; by: Summary | null } }
-  | { type: 'tank.updated'; tankId: string }
+  | { type: 'maintenance'; enabled: boolean }
+  | { type: 'tank.updated'; tankId: string; reconnect?: boolean }
   | { type: 'tank.closed'; tankId: string; name: string; reason: string }
   | { type: 'tank.removed'; tankId: string; name: string }
   /** A friend's Tank opened, closed or changed: refresh the "Friends' Tanks" list. */
@@ -27,7 +29,7 @@ export type RealtimeEvent =
   /** A friend started or stopped watching a Tank: refresh their "in a Tank" status. */
   | { type: 'friends.activity'; userId: string }
   /** A Tank's recording started (by = who) or stopped. Sent to the Tank's members. */
-  | { type: 'tank.recording'; tankId: string; name: string; active: boolean; by: string | null }
+  | { type: 'tank.recording'; tankId: string; name: string; active: boolean; by: string | null; lowSpace?: boolean }
   /** A recording appeared, finished processing or was wiped: refresh the recordings list. */
   | { type: 'recordings.changed' }
   // Someone shared a recording to play in this Tank (sent to everyone in it, guests included).

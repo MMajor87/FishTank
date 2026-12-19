@@ -128,10 +128,10 @@ export function firefoxUserJs(gpu: WebglGpu): string {
 }
 
 /** Adds FishTank's homepage, bookmark tiles and trusted-site exceptions to the image's own Firefox policies. */
-export function withFishTankPolicies(base: unknown, tiles: StartTile[], trustedSites: string[] = [], autoplayOrigins: string[] = []): object {
+export function withFishTankPolicies(base: unknown, tiles: StartTile[], trustedSites: string[] = [], autoplayOrigins: string[] = [], homepage = START_PAGE_URL): object {
   const doc = (base && typeof base === 'object' ? base : {}) as { policies?: Record<string, unknown> };
   const policies = { ...(doc.policies ?? {}) };
-  policies.Homepage = { URL: START_PAGE_URL, Locked: false, StartPage: 'homepage' };
+  policies.Homepage = { URL: homepage, Locked: false, StartPage: 'homepage' };
   policies.Bookmarks = [
     { Title: 'Start', URL: START_PAGE_URL, Placement: 'toolbar' },
     ...tiles.map((t) => ({ Title: t.title, URL: t.url, Placement: 'toolbar' })),

@@ -50,6 +50,7 @@ services:
     container_name: fishtank-docker-gate
     restart: unless-stopped
     environment:
+      TANK_ENCODER: ${TANK_ENCODER:-cpu}
       TANK_IMAGE: ${TANK_IMAGE:-ghcr.io/m1k1o/neko/firefox:3}
       TANK_NETWORK: fishtank-tanks
       TANK_UDP_PORTS: ${TANK_UDP_PORTS:-59000-59009}

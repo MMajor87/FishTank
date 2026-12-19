@@ -77,7 +77,7 @@ export function App() {
             <SignupCodes />
           </aside>
           <div className="home-main">
-            <TanksCard />
+            <TanksCard key={user.id} userId={user.id} />
           </div>
         </main>
       );
@@ -141,6 +141,7 @@ function Shell({
   children: ReactNode;
 }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [navOpen, setNavOpen] = useState(false);
   const toast = (text: string, action?: Toast['action']) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, text, action }]);
@@ -152,12 +153,15 @@ function Shell({
   const connection = useRealtimeConnection(onLogout);
 
   useRealtimeEvent((e) => {
+    if (e.type === 'party.changed' && e.text) toast(e.text);
     if (e.type === 'friends.changed' && e.by) {
       if (e.reason === 'request') toast(`${e.by.displayName} (@${e.by.username}) sent you a friend request`);
       if (e.reason === 'accepted') toast(`${e.by.displayName} accepted your friend request`);
     }
     if (e.type === 'tank.recording' && e.active && e.by) toast(`🔴 ${e.by} started recording “${e.name}”`);
-    if (e.type === 'tank.recording' && !e.active) toast(`“${e.name}” is no longer being recorded`);
+    if (e.type === 'tank.recording' && !e.active) toast(e.lowSpace
+      ? `Recording stopped in “${e.name}” because a storage limit was reached`
+      : `“${e.name}” is no longer being recorded`);
     if (e.type === 'tank.clip') toast(`✂ ${e.by} saved a clip of the last ${e.seconds} seconds. It's under Recordings.`);
     if (e.type === 'tank.playback') toast(`📼 ${e.by} opened the recording “${e.title}” in the Tank`);
     if (e.type === 'tank.invite') {
@@ -181,12 +185,21 @@ function Shell({
 
   return (
     <>
-      <header className="topbar">
+      <header className="topbar" onKeyDown={e => {
+        if (e.key === 'Escape' && navOpen) {
+          setNavOpen(false);
+          document.getElementById('nav-toggle')?.focus();
+        }
+      }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setNavOpen(false); }}>
         <Link to="/" className="brand plain">
           <span aria-hidden>🐟</span> FishTank
         </Link>
         <span className="spacer" />
         {connection === 'reconnecting' && <span className="muted small">Reconnecting…</span>}
+        <button id="nav-toggle" aria-expanded={navOpen} aria-controls="main-nav" onClick={() => setNavOpen(!navOpen)}>
+          {navOpen ? 'Close' : 'Menu'}
+        </button>
+        <nav id="main-nav" className={navOpen ? 'expanded' : ''} onClick={() => setNavOpen(false)}>
         {user.guestTankId ? (
           <span className="plain muted me-link">
             <Avatar name={user.displayName} url={null} seed={user.id} size={30} />
@@ -213,6 +226,7 @@ function Shell({
           </>
         )}
         <button onClick={logout}>{user.guestTankId ? 'Leave' : 'Log out'}</button>
+        </nav>
       </header>
       {children}
       <div className="toasts" role="status" aria-live="polite">
@@ -268,7 +282,7 @@ function JoinPage({ code }: { code: string }) {
 
 /** /join/<TANK code> while logged out: watch as a temporary guest, or log in to join as yourself. */
 function JoinAsGuestScreen({ code, onAuthed }: { code: string; onAuthed: (u: User) => void }) {
-  const [info, setInfo] = useState<{ tankName: string; host: string; recording?: boolean } | null | undefined>(undefined);
+  const [info, setInfo] = useState<{ tankName: string; host: string; recording?: boolean; membersOnly?: boolean } | null | undefined>(undefined);
   const [login, setLogin] = useState(false);
   const { busy, error, run } = useSubmit();
 
@@ -298,16 +312,17 @@ function JoinAsGuestScreen({ code, onAuthed }: { code: string; onAuthed: (u: Use
               Log in instead
             </button>
           </>
-        ) : login ? (
+        ) : login || info.membersOnly ? (
           <>
             <p className="muted">
               Log in to join <strong>{info.tankName}</strong> with your account.
             </p>
             {/* After login the app shows /join/<code>, which joins with the account. */}
+            {info.recording && <p className="rec-warning">This Tank is being recorded.</p>}
             <LoginForm onAuthed={onAuthed} />
-            <button className="link" onClick={() => setLogin(false)}>
+            {!info.membersOnly && <button className="link" onClick={() => setLogin(false)}>
               ← Watch as a guest instead
-            </button>
+            </button>}
           </>
         ) : (
           <>

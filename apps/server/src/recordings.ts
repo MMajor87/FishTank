@@ -8,6 +8,9 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Config } from './config.ts';
 import type { DB } from './db.ts';
+import { getFriendship } from './friends.ts';
+import { recordActivity } from './activity.ts';
+import { normalizeClip } from './clip-timing.ts';
 import { BroadcastError, type Orchestrator } from './orchestrator.ts';
 import type { Hub, RealtimeEvent } from './realtime.ts';
 import { newToken, sha256 } from './security.ts';
@@ -32,6 +35,7 @@ export interface RecordingPart {
 }
 
 export interface RecordingRow {
+  viewer_ids: string | null;
   id: string;
   tank_id: string | null;
   tank_name: string;
@@ -105,7 +109,7 @@ export interface RecordingDeps {
  * Tank recordings (docs/RECORDING.md). An admin starts one; the app tells the Tank's Neko to push
  * its screen to the recorder (MediaMTX) with a one-off key, which the recorder checks with
  * authorizePublish(). The recorder's own events, not Neko's status, say whether the stream is up.
- * A finished recording is served to every account until RECORDING_KEEP_DAYS after it ended.
+ * Each recording and its clips have the same fixed audience until deletion.
  */
 export class RecordingManager {
   readonly enabled: boolean;
@@ -168,7 +172,7 @@ export class RecordingManager {
       /** Accounts in the Tank may share a recording to play here (guests only watch it). */
       canShare: !user.guestTankId,
       /** Accounts in the Tank (not guests) may clip the last minute while it's recorded. */
-      canClip: !user.guestTankId,
+      canClip: !user.guestTankId && (!active || this.visible(active, user.id)),
       clipSeconds: this.cfg.clipSeconds,
       /** The Tank-side Recordings page, as the Tank's browser reaches it. */
       tankUrl: `${this.cfg.tankUrl}/`,
@@ -176,12 +180,17 @@ export class RecordingManager {
     };
   }
 
-  /** Recordings people can see: live, processing and ready ones, newest first. */
-  list(now = Date.now()) {
+  private visible(row: RecordingRow, viewer?: string) {
+    return row.viewer_ids === null || (!!viewer && JSON.parse(row.viewer_ids).includes(viewer));
+  }
+
+  /** Without an individual viewer only recordings open to all accounts are listed. */
+  list(now = Date.now(), viewer?: string) {
     const rows = this.db
       .prepare("SELECT * FROM recordings WHERE status IN ('recording', 'processing', 'ready') ORDER BY started_at DESC")
       .all() as unknown as RecordingRow[];
-    return rows.map((r) => ({
+    return rows.filter(r => this.visible(r, viewer)).map((r) => ({
+      restricted: r.viewer_ids !== null,
       id: r.id,
       tankName: r.tank_name,
       startedBy: r.started_by_name,
@@ -196,16 +205,46 @@ export class RecordingManager {
     }));
   }
 
+  // Count in-progress segments and temporary files too. Never follow directory links.
+  private async diskUsage(path: string): Promise<number> {
+    let total = 0;
+    try {
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        const file = join(path, entry.name);
+        if (entry.isDirectory()) total += await this.diskUsage(file);
+        else if (entry.isFile()) {
+          try {
+            total += (await stat(file)).size;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    return total;
+  }
+
+  private async usageBytes(): Promise<number> {
+    return await this.diskUsage(join(this.cfg.dir, 'raw')) + await this.diskUsage(join(this.cfg.dir, 'ready'));
+  }
+
+  private async atQuota(): Promise<boolean> {
+    return this.cfg.quotaGb > 0 && await this.usageBytes() >= this.cfg.quotaGb * 1024 ** 3;
+  }
+
   /** Disk use for the admin page. */
   async storage() {
     const used = this.db.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS n FROM recordings WHERE status = 'ready'").get() as { n: number };
-    return { usedBytes: used.n, freeBytes: await this.freeBytes(), keepDays: this.cfg.keepDays, minFreeGb: this.cfg.minFreeGb };
+    return { usedBytes: this.cfg.quotaGb ? await this.usageBytes() : used.n, freeBytes: await this.freeBytes(),
+      keepDays: this.cfg.keepDays, minFreeGb: this.cfg.minFreeGb, quotaGb: this.cfg.quotaGb, pruneOldest: this.cfg.pruneOldest };
   }
 
   /** Absolute path of one finished part, or null. */
-  partPath(id: string, index: number): string | null {
+  partPath(id: string, index: number, viewer?: string): string | null {
     const r = UUID.test(id) ? this.get(id) : null;
-    if (!r || r.status !== 'ready') return null;
+    if (!r || r.status !== 'ready' || !this.visible(r, viewer)) return null;
     const part = parseParts(r.parts)[index];
     if (!part || !PART_FILE.test(part.file)) return null;
     return join(this.cfg.dir, 'ready', id, part.file);
@@ -227,18 +266,19 @@ export class RecordingManager {
   }
 
   /** Sets, changes or clears (null) the timer of a Tank's live recording. Any admin. */
-  setTimer(tankId: string, stopAt: number | null): RecordingRow {
+  setTimer(tankId: string, stopAt: number | null, actor: string | null = null): RecordingRow {
     if (!this.enabled) throw new TankError('Not found', 404);
     const r = this.activeFor(tankId);
     if (!r) throw new TankError("This Tank isn't being recorded", 404);
     const at = this.checkStopAt(stopAt, r.started_at);
     this.db.prepare("UPDATE recordings SET stop_at = ? WHERE id = ? AND status = 'recording'").run(at, r.id);
     this.log.info({ recordingId: r.id, stopAt: at }, 'recording timer set');
+    recordActivity(this.db, actor, at ? 'Set recording timer' : 'Cleared recording timer', r.id);
     this.notifyTank(tankId, { type: 'tank.recording', tankId, name: r.tank_name, active: true, by: null });
     return this.get(r.id)!;
   }
 
-  async start(tankId: string, user: SessionUser, opts: { stopAt?: number | null } = {}): Promise<RecordingRow> {
+  async start(tankId: string, user: SessionUser, opts: { stopAt?: number | null; audience?: 'all' | 'participants' | string[] } = {}): Promise<RecordingRow> {
     if (!this.enabled) throw new TankError('Not found', 404);
     const tank = this.tanks.get(tankId);
     if (!tank || tank.status === 'closed' || !this.tanks.role(tankId, user.id)) throw new TankError('Tank not found', 404);
@@ -251,19 +291,31 @@ export class RecordingManager {
     if (this.activeFor(tankId)) throw new TankError('This Tank is already being recorded', 409);
     const free = await this.freeBytes();
     if (free === null) throw new TankError("Recording storage isn't set up", 503);
+    if (await this.atQuota()) throw new TankError('Recording storage quota reached', 507);
     if (free < this.cfg.minFreeGb * 1024 ** 3) throw new TankError('Not enough free disk space to record', 507);
 
     const id = randomUUID();
     const key = newToken();
     const now = Date.now();
     const stopAt = this.checkStopAt(opts.stopAt ?? null, now, now);
+    let viewers: string | null = null;
+    if (opts.audience === 'participants') {
+      const members = this.db.prepare(`SELECT m.user_id FROM tank_members m JOIN users u ON u.id=m.user_id
+        WHERE m.tank_id=? AND u.guest_tank_id IS NULL`).all(tankId);
+      viewers = JSON.stringify(members.map(m => m.user_id));
+    } else if (Array.isArray(opts.audience)) {
+      if (opts.audience.some(friend => getFriendship(this.db, user.id, friend)?.status !== 'accepted')) {
+        throw new TankError('Choose current friends only', 400);
+      }
+      viewers = JSON.stringify([user.id, ...new Set(opts.audience)]);
+    }
     try {
       this.db
         .prepare(
-          `INSERT INTO recordings (id, tank_id, tank_name, started_by, started_by_name, key_hash, status, started_at, stop_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'recording', ?, ?)`,
+          `INSERT INTO recordings (id, tank_id, tank_name, started_by, started_by_name, key_hash, status, started_at, stop_at, viewer_ids)
+           VALUES (?, ?, ?, ?, ?, ?, 'recording', ?, ?, ?)`,
         )
-        .run(id, tankId, tank.name, user.id, user.displayName, sha256(key), now, stopAt);
+        .run(id, tankId, tank.name, user.id, user.displayName, sha256(key), now, stopAt, viewers);
     } catch {
       throw new TankError('This Tank is already being recorded', 409); // the one-per-Tank index
     }
@@ -286,6 +338,7 @@ export class RecordingManager {
       state.busy = false;
     }
     this.log.info({ tankId, recordingId: id, by: user.username }, 'recording started');
+    recordActivity(this.db, user.username, viewers ? 'Started restricted recording' : 'Started recording', id);
     this.notifyTank(tankId, { type: 'tank.recording', tankId, name: tank.name, active: true, by: user.displayName });
     this.notifyAccounts();
     return this.get(id)!;
@@ -295,7 +348,7 @@ export class RecordingManager {
    * Ends a live recording: stops Neko's broadcast, starts the retention clock, and leaves the
    * recorder to finish the files (processing → ready in tick()). Returns false if it wasn't live.
    */
-  async stop(id: string, reason: string): Promise<boolean> {
+  async stop(id: string, reason: string, actor: string | null = null): Promise<boolean> {
     const row = this.get(id);
     if (!row || row.status !== 'recording') return false;
     const state = this.live.get(id);
@@ -314,7 +367,11 @@ export class RecordingManager {
     this.live.delete(id);
     if (!res.changes) return false;
     this.log.info({ tankId: row.tank_id, recordingId: id, reason }, 'recording stopped');
-    if (row.tank_id) this.notifyTank(row.tank_id, { type: 'tank.recording', tankId: row.tank_id, name: row.tank_name, active: false, by: null });
+    recordActivity(this.db, actor, actor ? 'Stopped recording' : 'Recording stopped · ' + reason, id);
+    if (row.tank_id) this.notifyTank(row.tank_id, {
+      type: 'tank.recording', tankId: row.tank_id, name: row.tank_name, active: false, by: null,
+      lowSpace: reason === 'low disk space' || reason === 'storage quota',
+    });
     this.notifyAccounts();
     return true;
   }
@@ -339,9 +396,12 @@ export class RecordingManager {
     const tank = this.tanks.get(tankId)!;
     const src = this.activeFor(tankId);
     if (!src) throw new TankError('Clips can only be made while the Tank is being recorded', 409);
+    if (!this.visible(src, user.id)) throw new TankError('This recording is restricted', 403);
     if (this.clipping.has(tankId)) throw new TankError('A clip is already being saved. Try again in a moment.', 409);
     const free = await this.freeBytes();
     if (free !== null && free < this.cfg.minFreeGb * 1024 ** 3) throw new TankError('Not enough free disk space for a clip', 507);
+    if (await this.atQuota()) throw new TankError('Recording storage quota reached', 507);
+    if (this.clipping.has(tankId)) throw new TankError('A clip is already being saved. Try again in a moment.', 409);
 
     const id = randomUUID();
     const dir = join(this.cfg.dir, 'ready', id);
@@ -373,6 +433,7 @@ export class RecordingManager {
       const tmp = join(dir, '.clip.mp4.part');
       const out = join(dir, 'clip.mp4');
       await pipeline(Readable.fromWeb(get.body as WebReadableStream<Uint8Array>), createWriteStream(tmp));
+      await normalizeClip(tmp);
       await rename(tmp, out);
       const sizeBytes = (await stat(out)).size;
       const durationMs = (await mp4DurationMs(out).catch(() => null)) || Math.round(seconds * SECOND);
@@ -380,12 +441,13 @@ export class RecordingManager {
       this.db
         .prepare(
           `INSERT INTO recordings (id, tank_id, tank_name, started_by, started_by_name, key_hash, status, started_at, ended_at, expires_at,
-                                   duration_ms, size_bytes, parts, kind, source_id)
-           VALUES (?, ?, ?, ?, ?, '-', 'ready', ?, ?, ?, ?, ?, ?, 'clip', ?)`,
+                                   duration_ms, size_bytes, parts, kind, source_id, viewer_ids)
+           VALUES (?, ?, ?, ?, ?, '-', 'ready', ?, ?, ?, ?, ?, ?, 'clip', ?, ?)`,
         )
         .run(id, tankId, tank.name, user.id, user.displayName, Math.round(from), Math.round(end), now + this.cfg.keepDays * DAY, durationMs, sizeBytes,
-          JSON.stringify([{ file: 'clip.mp4', durationMs, sizeBytes }]), src.id);
+          JSON.stringify([{ file: 'clip.mp4', durationMs, sizeBytes }]), src.id, src.viewer_ids);
       this.log.info({ tankId, clipId: id, recordingId: src.id, by: user.username, durationMs, sizeBytes }, 'clip saved');
+      recordActivity(this.db, user.username, 'Saved clip', id);
       this.notifyTank(tankId, { type: 'tank.clip', tankId, by: user.displayName, seconds: Math.round(durationMs / SECOND) });
       this.notifyAccounts();
       return this.get(id)!;
@@ -429,7 +491,7 @@ export class RecordingManager {
     if (!this.enabled) throw new TankError('Not found', 404);
     if (user.guestTankId || !this.tanks.canAccess(tankId, user.id)) throw new TankError('Tank not found', 404);
     const r = UUID.test(recordingId) ? this.get(recordingId) : null;
-    if (!r || r.status !== 'ready') throw new TankError('Recording not found', 404);
+    if (!r || r.status !== 'ready' || r.viewer_ids !== null) throw new TankError('Recording not found', 404);
     const now = Math.max(Date.now(), this.lastShareAt + 1); // strictly increasing: the Tank page opens the newest
     this.lastShareAt = now;
     this.db
@@ -439,6 +501,7 @@ export class RecordingManager {
       )
       .run(tankId, r.id, user.id, user.displayName, now);
     this.log.info({ tankId, recordingId: r.id, by: user.username }, 'recording shared to a tank');
+    recordActivity(this.db, user.username, 'Shared recording', r.id);
     this.notifyTank(tankId, { type: 'tank.playback', tankId, title: r.tank_name, startedAt: r.started_at, by: user.displayName });
   }
 
@@ -468,7 +531,7 @@ export class RecordingManager {
     return null;
   }
 
-  /** Every finished recording, newest first, for a Tank's Recordings page. */
+  /** Unrestricted finished recordings, newest first, for a Tank's Recordings page. */
   readyList() {
     return this.list()
       .filter((r) => r.status === 'ready')
@@ -476,12 +539,13 @@ export class RecordingManager {
   }
 
   /** Admin wipes a finished recording now (files and row). */
-  async wipe(id: string): Promise<void> {
+  async wipe(id: string, actor: string | null = null): Promise<void> {
     const r = UUID.test(id) ? this.get(id) : null;
     if (!r || r.status === 'failed') throw new TankError('Recording not found', 404);
     if (r.status !== 'ready') throw new TankError('Stop the recording and let it finish processing first', 409);
     await this.remove(r.id);
     this.log.info({ recordingId: id }, 'recording wiped by an admin');
+    recordActivity(this.db, actor, 'Deleted recording', id);
     this.notifyAccounts();
   }
 
@@ -557,7 +621,15 @@ export class RecordingManager {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      for (const [id, s] of [...this.live]) {
+      const live = [...this.live];
+      const free = live.length && this.cfg.minFreeGb > 0 ? await this.freeBytes() : null;
+      if (free !== null && free < this.cfg.minFreeGb * 1024 ** 3) {
+        this.log.warn({ free, count: live.length }, 'low disk space, stopping recordings');
+        await Promise.all(live.map(([id]) => this.stop(id, 'low disk space')));
+      } else if (live.length && await this.atQuota()) {
+        await Promise.all(live.map(([id]) => this.stop(id, 'storage quota')));
+      }
+      for (const [id, s] of live) {
         const row = this.get(id);
         if (!row || row.status !== 'recording') {
           this.live.delete(id);
@@ -602,7 +674,23 @@ export class RecordingManager {
       }
     }
     if (orphans) this.log.warn({ count: orphans }, 'removed recording folders with no recording');
-    if (expired.length || orphans) this.notifyAccounts();
+    let pruned = 0;
+    if (this.cfg.pruneOldest && this.cfg.quotaGb > 0) {
+      // Only finalized bytes can trigger early deletion. A temporary remux copy must
+      // never cause an unrelated recording to be permanently removed.
+      const saved = this.db.prepare("SELECT id, size_bytes FROM recordings WHERE status = 'ready' ORDER BY ended_at, id")
+        .all() as Array<{ id: string; size_bytes: number }>;
+      let total = saved.reduce((sum, r) => sum + r.size_bytes, 0);
+      for (const row of saved) {
+        if (total < this.cfg.quotaGb * 1024 ** 3) break;
+        await this.remove(row.id);
+        total -= row.size_bytes;
+        pruned++;
+        this.log.info({ recordingId: row.id }, 'removed oldest recording to meet storage quota');
+        recordActivity(this.db, null, 'Deleted recording at quota', row.id);
+      }
+    }
+    if (expired.length || orphans || pruned) this.notifyAccounts();
   }
 
   /* ---------------- internals ---------------- */
@@ -659,6 +747,7 @@ export class RecordingManager {
       this.db.prepare("UPDATE recordings SET key_hash = ? WHERE id = ? AND status = 'recording'").run(sha256(key), id);
       await this.connect(id, s, key);
       this.log.info({ recordingId: id }, 'recording stream resumed');
+      recordActivity(this.db, null, 'Resumed recording', id);
     } catch (err) {
       s.up = false;
       s.since = Date.now();

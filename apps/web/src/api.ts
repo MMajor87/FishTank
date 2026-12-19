@@ -95,6 +95,7 @@ export interface TankMember extends UserSummary {
 }
 
 export interface TankDetail {
+  canAnnounce?: boolean;
   tank: {
     id: string;
     name: string;
@@ -149,6 +150,7 @@ export interface SharedRecording {
 }
 
 export interface Recording {
+  restricted: boolean;
   id: string;
   tankName: string;
   /** A clip is the last minute of a recording, saved by someone in the Tank. */
@@ -170,10 +172,13 @@ export interface RecordingStorage {
   freeBytes: number | null;
   keepDays: number;
   minFreeGb: number;
+  quotaGb: number;
+  pruneOldest: boolean;
 }
 
 /** A working TANK- invite link (only its last 4 characters are kept). */
 export interface TankCode {
+  discord?: 'members' | 'guests' | null;
   id: string;
   hint: string | null;
   maxUses: number;
@@ -193,7 +198,40 @@ export interface TankInvite {
   byDisplayName: string | null;
 }
 
+export interface ResourceSample {
+  bucket: number;
+  cores: number | null;
+  memoryMb: number | null;
+  mbps: number | null;
+  savedBytes: number;
+}
+export interface ResourceHistory {
+  start: number;
+  step: number;
+  samples: ResourceSample[];
+}
+
+export interface PartySettings {
+  name: string; startUrl: string; screen: string; friendsCanJoin: boolean;
+}
+export interface PartyDraft {
+  name: string; startUrl?: string; screen?: string; friendsCanJoin: boolean;
+  dates: number[]; duration: number; note: string; auto: boolean; early: number;
+  friends: string[]; reminders: number[]; discord: boolean; access: 'private' | 'members' | 'guests'; ping: boolean;
+}
+export interface PartyList {
+  canPost: boolean; canPing: boolean; maxMinutes: number;
+  parties: Array<{
+    id: string; name: string; note: string; host: string; mine: boolean;
+    starts: number; ends: number; auto: boolean; early: number; discord: boolean; access: PartyDraft['access'];
+    status: string; tank: string | null; issue: string | null;
+  }>;
+}
+
 export interface AdminOverview {
+  discord: { enabled: boolean; members: boolean; role: boolean };
+  maintenance: boolean;
+  activity: { id: number; at: number; actor: string | null; action: string; target: string }[];
   tanks: Array<{
     id: string;
     name: string;
@@ -289,10 +327,12 @@ export const api = {
   block: (userId: string) => request<{ ok: true }>('POST', '/blocks', { userId }),
   unblock: (userId: string) => request<{ ok: true }>('DELETE', `/blocks/${userId}`),
 
-  tanks: () => request<{ tanks: TankListItem[] }>('GET', '/tanks'),
-  createTank: (name: string) => request<{ tank: { id: string; name: string; status: TankStatus } }>('POST', '/tanks', { name }),
+  tanks: () => request<{ tanks: TankListItem[]; maintenance: boolean }>('GET', '/tanks'),
+  createTank: (name: string, options: { startUrl?: string; screen?: string; friendsCanJoin?: boolean } = {}) =>
+    request<{ tank: { id: string; name: string; status: TankStatus } }>('POST', '/tanks', { name, ...options }),
   friendsTanks: () => request<{ tanks: FriendTank[] }>('GET', '/tanks/friends'),
   joinFriendTank: (id: string) => request<{ tankId: string }>('POST', `/tanks/${id}/join`, {}),
+  transferHost: (id: string, userId: string) => request<{ ok: true }>('POST', `/tanks/${id}/host`, { userId }),
   setFriendsCanJoin: (id: string, friendsCanJoin: boolean) => request<{ ok: true }>('PATCH', `/tanks/${id}`, { friendsCanJoin }),
   tank: (id: string) => request<TankDetail>('GET', `/tanks/${id}`),
   drainTank: (id: string) => request<{ ok: true }>('DELETE', `/tanks/${id}`),
@@ -306,14 +346,14 @@ export const api = {
   acceptTankInvite: (id: string) => request<{ tankId: string }>('POST', `/tank-invites/${id}/accept`, {}),
   declineTankInvite: (id: string) => request<{ ok: true }>('POST', `/tank-invites/${id}/decline`, {}),
   tankCodeInfo: (code: string) =>
-    request<{ tankName: string; host: string; recording?: boolean }>('GET', `/tank-codes/${encodeURIComponent(code)}`),
+    request<{ tankName: string; host: string; recording?: boolean; membersOnly?: boolean }>('GET', `/tank-codes/${encodeURIComponent(code)}`),
   joinAsGuest: (code: string) => request<{ tankId: string }>('POST', `/tank-codes/${encodeURIComponent(code)}/guest`, {}),
   redeemTankCode: (code: string) => request<{ tankId: string }>('POST', '/tank-codes/redeem', { code }),
   removeTankMember: (id: string, userId: string) => request<{ ok: true }>('DELETE', `/tanks/${id}/members/${userId}`),
 
   /** stopAt: epoch ms to stop automatically, null = no timer. */
-  startRecording: (tankId: string, stopAt: number | null) =>
-    request<{ recording: { id: string; startedAt: number; stopAt: number | null } }>('POST', `/tanks/${tankId}/recording`, { stopAt }),
+  startRecording: (tankId: string, stopAt: number | null, audience: string | string[]) =>
+    request<{ recording: { id: string; startedAt: number; stopAt: number | null } }>('POST', `/tanks/${tankId}/recording`, { stopAt, audience }),
   setRecordingTimer: (tankId: string, stopAt: number | null) => request<{ recording: { id: string; stopAt: number | null } }>('PATCH', `/tanks/${tankId}/recording`, { stopAt }),
   stopRecording: (tankId: string) => request<{ ok: true }>('DELETE', `/tanks/${tankId}/recording`),
   recordings: () => request<{ recordings: Recording[]; storage: RecordingStorage | null }>('GET', '/recordings'),
@@ -323,6 +363,15 @@ export const api = {
   unshareRecording: (tankId: string, recordingId: string) => request<{ ok: true }>('DELETE', `/tanks/${tankId}/playback/${recordingId}`),
 
   adminOverview: () => request<AdminOverview>('GET', '/admin/overview'),
+  discordTest: () => request<{ ok: true }>('POST', '/admin/discord/test'),
+  discordInvite: (id: string, access: string, maxUses: number) => request('POST', '/tanks/' + id + '/discord', { access, maxUses }),
+  parties: () => request<PartyList>('GET', '/parties'),
+  schedule: (draft: PartyDraft) => request<{ ids: string[] }>('POST', '/parties', draft),
+  moveParty: (id: string, starts: number) => request('PATCH', '/parties/' + id, { starts }),
+  cancelParty: (id: string) => request('DELETE', '/parties/' + id),
+  openParty: (id: string) => request<{ tankId: string }>('POST', '/parties/' + id + '/start'),
+  resources: (hours: number) => request<ResourceHistory>('GET', `/admin/resources?hours=${hours}`),
+  setMaintenance: (enabled: boolean) => request<{ enabled: boolean }>('PUT', '/admin/maintenance', { enabled }),
   disableUser: (id: string) => request<{ ok: true }>('POST', `/admin/users/${id}/disable`, {}),
   enableUser: (id: string) => request<{ ok: true }>('POST', `/admin/users/${id}/enable`, {}),
 

@@ -2,6 +2,8 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Config } from './config.ts';
 import { getOrCreateSetting, transaction, type DB } from './db.ts';
+import { maintenanceEnabled } from './activity.ts';
+import { ResourceHistory } from './resources.ts';
 import { friendIds, getFriendship, getUserSummary, withAvatar, type InTank, type UserSummary } from './friends.ts';
 import { signedAvatarUrl } from './avatars.ts';
 import { endInvite, logInvite } from './invitelog.ts';
@@ -78,6 +80,8 @@ export class TankService {
   private captures = new Map<string, Promise<void>>();
   /** tankId → users who already have a Neko login there (saves an API call per page load). */
   private nekoMembers = new Map<string, Set<string>>();
+  private transfers = new Map<string, string[]>();
+  private creatingLogins = new Map<string, number>();
   /** Guest userId → when they were first seen with no open tab. */
   private guestOfflineSince = new Map<string, number>();
   /** Nonces of tickets already exchanged (kept until they'd have expired anyway). */
@@ -208,7 +212,30 @@ export class TankService {
 
   /* ---------------- lifecycle ---------------- */
 
-  create(hostId: string, name: string): TankRow {
+  validateSettings(options: { startUrl?: string; screen?: string }) {
+    let startUrl: string | undefined;
+    if (options.startUrl) {
+      const url = URL.parse(options.startUrl);
+      if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.href.includes('|')) {
+        throw new TankError('Use a single HTTP or HTTPS address without credentials', 400);
+      }
+      startUrl = url.href;
+    }
+    const screen = options.screen;
+    if (screen) {
+      const [w, h, fps = 30] = this.cfg.screen.split(/[x@]/).map(Number);
+      const [width, height, rate] = screen.split(/[x@]/).map(Number);
+      if (!(width! <= w! && height! <= h! && rate! <= fps)) {
+        throw new TankError(`Choose a quality within this server’s limit of ${this.cfg.screen}`, 400);
+      }
+    }
+    return { startUrl, screen };
+  }
+
+  create(hostId: string, name: string, options: { startUrl?: string; screen?: string; friendsCanJoin?: boolean } = {},
+    party?: { id: string; ends: number }): TankRow {
+    if (maintenanceEnabled(this.db)) throw new TankError('Maintenance is in progress. Existing Tanks remain open, but new Tanks are paused.', 503);
+    const { startUrl, screen } = this.validateSettings(options);
     const id = randomUUID();
     const now = Date.now();
     transaction(this.db, () => {
@@ -236,25 +263,27 @@ export class TankService {
 
       this.db
         .prepare(
-          `INSERT INTO tanks (id, name, host_id, status, udp_port, created_at, last_active_at, expires_at)
-           VALUES (?, ?, ?, 'starting', ?, ?, ?, ?)`,
+          `INSERT INTO tanks (id, name, host_id, status, udp_port, created_at, last_active_at, expires_at, friends_can_join)
+           VALUES (?, ?, ?, 'starting', ?, ?, ?, ?, ?)`,
         )
-        .run(id, name, hostId, port, now, now, now + this.cfg.maxHours * HOUR);
+        .run(id, name, hostId, port, now, now, Math.min(party?.ends ?? Infinity, now + this.cfg.maxHours * HOUR), options.friendsCanJoin === false ? 0 : 1);
+      if (party && !this.db.prepare("UPDATE watch_parties SET tank=?, status='starting', issue=NULL WHERE id=? AND host=? AND status='scheduled'")
+        .run(id, party.id, hostId).changes) throw new TankError('Party is no longer scheduled', 409);
       this.db.prepare("INSERT INTO tank_members (tank_id, user_id, role, joined_at) VALUES (?, ?, 'host', ?)").run(id, hostId, now);
     });
 
     const tank = this.get(id)!;
     this.notifyHostFriends(hostId);
     this.starting.add(id);
-    void this.startContainer(tank);
+    void this.startContainer(tank, startUrl, screen);
     return tank;
   }
 
-  private async startContainer(tank: TankRow): Promise<void> {
+  private async startContainer(tank: TankRow, startUrl?: string, screen?: string): Promise<void> {
     const apiToken = newToken();
     this.creds.set(tank.id, { apiToken, recordable: !!this.cfg.broadcastPipeline });
     try {
-      const containerId = await this.orch.start({ id: tank.id, udpPort: tank.udp_port, name: tank.name, apiToken });
+      const containerId = await this.orch.start({ id: tank.id, udpPort: tank.udp_port, name: tank.name, apiToken, startUrl, screen });
       this.db.prepare('UPDATE tanks SET container_id = ? WHERE id = ?').run(containerId, tank.id);
       await this.orch.waitReady(tank.id, READY_TIMEOUT_MS);
       const res = this.db
@@ -368,11 +397,18 @@ export class TankService {
         .pullImage()
         .then(() => this.log.info('tank image refreshed'))
         .catch((err) => this.log.warn({ err }, 'tank image refresh failed'));
-    void refresh();
-    this.timers.push(setInterval(refresh, 24 * 60 * MINUTE));
+    // The optional diagnostics image is built locally, without a registry.
+    if (this.cfg.image !== 'localhost/fishtank-viewer:dev') {
+      void refresh();
+      this.timers.push(setInterval(refresh, 24 * 60 * MINUTE));
+    }
     await this.reconcile().catch((err) => this.log.error({ err }, 'reconcile failed'));
     const safe = (fn: () => Promise<void>, what: string) => () => void fn().catch((err) => this.log.error({ err }, `${what} failed`));
     this.timers.push(setInterval(safe(() => this.reap(), 'reap'), MINUTE));
+    const resources = new ResourceHistory(this.db, this.orch);
+    const sample = safe(() => resources.sample(), 'resource sampling');
+    sample();
+    this.timers.push(setInterval(sample, MINUTE));
     this.timers.push(setInterval(safe(() => this.reconcile(), 'reconcile'), 5 * MINUTE));
     // Checked every 30s so a new Tank gets its first preview soon after opening.
     this.timers.push(setInterval(safe(() => this.refreshPreviews(), 'preview'), 30_000));
@@ -469,6 +505,7 @@ export class TankService {
    */
   async shareInfo(code: string) {
     const found = this.findCode(code);
+    if (found?.hidePreview) return null;
     const tank = found && this.get(found.tankId);
     if (!tank || tank.status === 'closed') return null;
     if (tank.status === 'open' && this.cfg.previewMinutes && !this.previews.has(tank.id)) await this.capture(tank.id);
@@ -483,11 +520,12 @@ export class TankService {
   }
 
   /** Tank name and host for the join page (no login needed; the code is the secret). */
-  codeInfo(code: string): { tankName: string; host: string; recording: boolean } | null {
+  codeInfo(code: string): { tankName: string; host: string; recording: boolean; membersOnly?: boolean } | null {
     const found = this.findCode(code);
     const tank = found && this.get(found.tankId);
-    if (!tank) return null;
+    if (!tank || !found) return null;
     return {
+      ...(found.membersOnly ? { membersOnly: true } : {}),
       tankName: tank.name,
       host: getUserSummary(this.db, tank.host_id)?.displayName ?? 'Someone',
       // Shown before a guest joins: what they do in the Tank may end up in a recording.
@@ -498,6 +536,7 @@ export class TankService {
   /** The preview image for a valid TANK- invite code. */
   previewForCode(code: string): Buffer | null {
     const found = this.findCode(code);
+    if (found?.hidePreview) return null;
     return found && this.get(found.tankId)?.status === 'open' ? (this.previews.get(found.tankId)?.jpeg ?? null) : null;
   }
 
@@ -528,6 +567,57 @@ export class TankService {
     if (!this.visibleToFriend(this.get(tankId), userId)) throw new TankError('Tank not found', 404);
     this.addMember(tankId, userId);
     return tankId;
+  }
+
+  async transferHost(tankId: string, hostId: string, nextId: string): Promise<void> {
+    const validate = () => {
+      const tank = this.requireLive(tankId);
+      if (tank.host_id !== hostId) throw new TankError('Only the host can transfer this Tank', 403);
+      if (tank.status !== 'open') throw new TankError('The Tank must be open', 409);
+      if (this.role(tankId, nextId) !== 'guest' ||
+          !this.db.prepare('SELECT 1 FROM users WHERE id=? AND disabled=0 AND guest_tank_id IS NULL').get(nextId)) {
+        throw new TankError('Choose another account in this Tank', 400);
+      }
+      const count = this.db.prepare("SELECT COUNT(*) AS n FROM tanks WHERE host_id=? AND status!='closed'").get(nextId);
+      if (Number(count?.n) >= this.cfg.maxPerHost) throw new TankError('That member is already at the hosting limit', 409);
+    };
+    validate();
+    const creds = this.creds.get(tankId);
+    if (!creds?.apiToken || creds.userPassword) throw new TankError('This Tank does not support host transfer', 409);
+    if (this.transfers.has(tankId) || this.creatingLogins.has(tankId)) throw new TankError('Tank is busy. Try again shortly.', 409);
+    const participants = [hostId, nextId];
+    this.transfers.set(tankId, participants);
+    let committed = false;
+    try {
+      // End both sessions before changing ownership. Cached Neko permissions must
+      // never let the previous host keep administrative access after a handoff.
+      for (const id of participants) {
+        const username = getUserSummary(this.db, id)?.username;
+        if (!username) throw new TankError('Member unavailable', 409);
+        this.nekoMembers.get(tankId)?.delete(id);
+        try {
+          await this.orch.removeMember(tankId, creds.apiToken, username);
+        } catch {
+          throw new TankError('Could not refresh Tank permissions. Reload and try again.', 502);
+        }
+      }
+      transaction(this.db, () => {
+        validate();
+        this.db.prepare('UPDATE tanks SET host_id=?, friends_can_join=0 WHERE id=?').run(nextId, tankId);
+        this.db.prepare(`UPDATE tank_members SET role=CASE WHEN user_id=? THEN 'host' ELSE 'guest' END
+          WHERE tank_id=? AND user_id IN (?,?)`).run(nextId, tankId, hostId, nextId);
+      });
+      committed = true;
+      this.notifyHostFriends(hostId);
+      this.notify(tankId, { type: 'tank.updated', tankId });
+    } finally {
+      this.transfers.delete(tankId);
+      if (!committed) {
+        for (const id of participants) {
+          if (this.canAccess(tankId, id)) this.hub.send(id, { type: 'tank.updated', tankId, reconnect: true });
+        }
+      }
+    }
   }
 
   /** Host decides whether their friends can see this Tank and drop in without an invite. */
@@ -600,7 +690,7 @@ export class TankService {
   }
 
   /** Host generates a shareable TANK- code (works for existing users and for sign-up). */
-  createCode(tankId: string, hostId: string, opts: { maxUses: number; expiresInHours?: number }) {
+  createCode(tankId: string, hostId: string, opts: { maxUses: number; expiresInHours?: number; hidePreview?: boolean; membersOnly?: boolean }) {
     const tank = this.requireLive(tankId);
     if (tank.host_id !== hostId) throw new TankError('Only the host can create invite codes', 403);
     const code = randomCode('TANK');
@@ -608,10 +698,10 @@ export class TankService {
     const expiresAt = Math.min(tank.expires_at, Date.now() + (opts.expiresInHours ?? this.cfg.maxHours) * HOUR);
     this.db
       .prepare(
-        `INSERT INTO tank_invites (id, tank_id, created_by, kind, code_hash, code_hint, max_uses, created_at, expires_at)
-         VALUES (?, ?, ?, 'code', ?, ?, ?, ?, ?)`,
+        `INSERT INTO tank_invites (id, tank_id, created_by, kind, code_hash, code_hint, max_uses, created_at, expires_at, hide_preview, members_only)
+         VALUES (?, ?, ?, 'code', ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, tankId, hostId, sha256(normalizeCode(code)), code.slice(-4), opts.maxUses, Date.now(), expiresAt);
+      .run(id, tankId, hostId, sha256(normalizeCode(code)), code.slice(-4), opts.maxUses, Date.now(), expiresAt, opts.hidePreview ? 1 : 0, opts.membersOnly ? 1 : 0);
     return { id, code, expiresAt, maxUses: opts.maxUses };
   }
 
@@ -621,7 +711,8 @@ export class TankService {
     if (tank.host_id !== hostId) throw new TankError('Only the host can see invite links', 403);
     return this.db
       .prepare(
-        `SELECT id, code_hint AS hint, max_uses AS maxUses, uses, created_at AS createdAt, expires_at AS expiresAt
+        `SELECT id, code_hint AS hint, max_uses AS maxUses, uses, created_at AS createdAt, expires_at AS expiresAt,
+                CASE WHEN hide_preview=1 THEN CASE WHEN members_only=1 THEN 'members' ELSE 'guests' END END AS discord
          FROM tank_invites WHERE tank_id = ? AND kind = 'code' AND revoked_at IS NULL AND uses < max_uses AND expires_at > ?
          ORDER BY created_at DESC`,
       )
@@ -642,14 +733,15 @@ export class TankService {
   }
 
   /** Looks up a usable TANK- code. */
-  findCode(code: string): { inviteId: string; tankId: string; createdBy: string | null } | null {
+  findCode(code: string) {
     const r = this.db
       .prepare(
-        `SELECT i.id AS inviteId, i.tank_id AS tankId, i.created_by AS createdBy FROM tank_invites i JOIN tanks t ON t.id = i.tank_id
+        `SELECT i.id AS inviteId, i.tank_id AS tankId, i.created_by AS createdBy, i.hide_preview AS hidePreview,
+                i.members_only AS membersOnly FROM tank_invites i JOIN tanks t ON t.id = i.tank_id
          WHERE i.kind = 'code' AND i.code_hash = ? AND i.revoked_at IS NULL AND i.uses < i.max_uses
            AND i.expires_at > ? AND t.status != 'closed'`,
       )
-      .get(sha256(normalizeCode(code)), Date.now()) as { inviteId: string; tankId: string; createdBy: string | null } | undefined;
+      .get(sha256(normalizeCode(code)), Date.now()) as { inviteId: string; tankId: string; createdBy: string | null; hidePreview: number; membersOnly: number } | undefined;
     return r ?? null;
   }
 
@@ -742,6 +834,7 @@ export class TankService {
    */
   joinAsGuest(code: string): { userId: string; tankId: string; expiresAt: number } {
     const found = this.findCode(code);
+    if (found?.membersOnly) throw new TankError('Log in to join this Tank', 403);
     const tank = found && this.get(found.tankId);
     if (!found || !tank) throw new TankError(BAD_TANK_CODE, 404);
     return transaction(this.db, () => {
@@ -797,6 +890,7 @@ export class TankService {
    * account = can be handed control, guest = watch only. The password is derived, never stored.
    */
   async nekoLogin(tankId: string, userId: string): Promise<{ username: string; password: string } | null> {
+    if (this.transfers.get(tankId)?.includes(userId)) return null;
     const creds = this.creds.get(tankId);
     const u = this.db
       .prepare('SELECT username, display_name AS displayName, guest_tank_id AS guestTankId, avatar_version AS avatarVersion FROM users WHERE id = ?')
@@ -811,8 +905,15 @@ export class TankService {
     let done = this.nekoMembers.get(tankId);
     if (!done) this.nekoMembers.set(tankId, (done = new Set()));
     if (!done.has(userId)) {
-      await this.orch.ensureMember(tankId, creds.apiToken, this.nekoMember(tankId, userId, password)!);
-      done.add(userId);
+      this.creatingLogins.set(tankId, (this.creatingLogins.get(tankId) ?? 0) + 1);
+      try {
+        await this.orch.ensureMember(tankId, creds.apiToken, this.nekoMember(tankId, userId, password)!);
+        done.add(userId);
+      } finally {
+        const remaining = this.creatingLogins.get(tankId)! - 1;
+        if (remaining) this.creatingLogins.set(tankId, remaining);
+        else this.creatingLogins.delete(tankId);
+      }
     }
     return { username: u.username, password };
   }

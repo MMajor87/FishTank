@@ -12,6 +12,7 @@ export const MANAGED_LABEL = 'fishtank.managed';
 export function loadPolicyConfig(env = process.env) {
   const [lo, hi] = (env.TANK_UDP_PORTS ?? '59000-59009').split('-').map(Number);
   return {
+    nvenc: env.TANK_ENCODER === 'nvenc' && env.TANK_IMAGE === 'localhost/fishtank-viewer:dev',
     image: env.TANK_IMAGE ?? 'ghcr.io/m1k1o/neko/firefox:3',
     network: env.TANK_NETWORK ?? 'fishtank-tanks',
     portRange: [lo, hi ?? lo],
@@ -83,7 +84,7 @@ const empty = (v) =>
   v === undefined || v === null || v === false || v === '' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0);
 
 const TOP_LEVEL = new Set(['name', 'Image', 'Labels', 'Env', 'ExposedPorts', 'Healthcheck', 'HostConfig']);
-const HOST_CONFIG = new Set(['NetworkMode', 'PortBindings', 'ShmSize', 'NanoCpus', 'Memory', 'SecurityOpt', 'RestartPolicy', 'CapDrop', 'PidsLimit']);
+const HOST_CONFIG = new Set(['NetworkMode', 'PortBindings', 'ShmSize', 'NanoCpus', 'Memory', 'SecurityOpt', 'RestartPolicy', 'CapDrop', 'PidsLimit', 'DeviceRequests']);
 /** Capabilities every Tank must drop (NET_RAW: no ARP spoofing on the shared bridge). */
 export const REQUIRED_CAP_DROP = ['NET_RAW', 'MKNOD', 'AUDIT_WRITE'];
 const MAX_PIDS = 4096;
@@ -100,6 +101,14 @@ export function checkCreate(body, cfg, expectedName) {
 
   const hc = body.HostConfig;
   if (!hc || typeof hc !== 'object') return 'HostConfig required';
+  if (hc.DeviceRequests !== undefined) {
+    const requests = hc.DeviceRequests;
+    const gpu = Array.isArray(requests) && requests.length === 1 && requests[0];
+    if (!cfg.nvenc || !gpu || Object.keys(gpu).length !== 3 || gpu.Driver !== 'nvidia' ||
+        gpu.Count !== 1 || JSON.stringify(gpu.Capabilities) !== '[["gpu"]]') return 'invalid GPU request';
+    const vars = (body.Env ?? []).filter(e => /^NVIDIA_/i.test(e));
+    if (vars.length !== 1 || vars[0] !== 'NVIDIA_DRIVER_CAPABILITIES=compute,video,utility') return 'invalid NVIDIA environment';
+  }
   for (const [k, v] of Object.entries(hc)) if (!HOST_CONFIG.has(k) && !empty(v)) return `HostConfig.${k} not allowed`;
   if (hc.NetworkMode !== cfg.network) return `network must be ${cfg.network}`;
   if (!(Number.isFinite(hc.NanoCpus) && hc.NanoCpus > 0 && hc.NanoCpus <= cfg.maxCpus * 1e9)) return 'NanoCpus out of range';

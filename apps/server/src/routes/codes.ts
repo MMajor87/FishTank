@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { requireUser, type RouteCtx } from '../app.ts';
 import { createRegistrationCode } from '../codes.ts';
+import { recordActivity } from '../activity.ts';
 
 const MAX_ACTIVE_CODES_PER_MEMBER = 5;
 
@@ -49,6 +50,7 @@ export async function codeRoutes(app: FastifyInstance, { db }: RouteCtx) {
         expiresInHours: req.body?.expiresInHours ?? 72,
       });
       // The plaintext code is only ever returned here; the DB stores a hash.
+      if (user.role === 'admin') recordActivity(db, user.username, 'Created sign-up code', created.id);
       return reply.code(201).send(created);
     },
   );
@@ -81,6 +83,7 @@ export async function codeRoutes(app: FastifyInstance, { db }: RouteCtx) {
       )
       .run(Date.now(), req.params.id, user.role === 'admin' ? 1 : 0, user.id);
     if (res.changes !== 1) return reply.code(404).send({ error: 'Code not found or already used' });
+    if (user.role === 'admin') recordActivity(db, user.username, 'Revoked sign-up code', req.params.id);
     return { ok: true };
   });
 }

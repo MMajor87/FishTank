@@ -24,12 +24,15 @@ import { adminRoutes } from './routes/admin.ts';
 import { avatarRoutes } from './routes/avatars.ts';
 import { shareRoutes } from './routes/share.ts';
 import { recorderHookRoutes, recordingRoutes } from './routes/recordings.ts';
+import { PartyScheduler } from './parties.ts';
+import { partyRoutes } from './routes/parties.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
     user: SessionUser | null;
   }
   interface FastifyInstance {
+    parties: PartyScheduler;
     hub: Hub;
     tanks: TankService;
     recordings: RecordingManager;
@@ -55,7 +58,7 @@ const HEARTBEAT_MS = 30_000;
 
 export async function buildApp(
   { config, db, orchestrator }: AppDeps,
-  opts: { logger?: boolean; heartbeatMs?: number; recordingTimings?: Partial<RecordingTimings>; recorderFetch?: typeof fetch } = {},
+  opts: { logger?: boolean; heartbeatMs?: number; recordingTimings?: Partial<RecordingTimings>; recorderFetch?: typeof fetch; discordFetch?: typeof fetch } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({
     // Request URLs can carry invite and sign-up codes (/join/TANK-…, /?code=FISH-…): keep them out of logs.
@@ -88,6 +91,9 @@ export async function buildApp(
   const recordings = new RecordingManager({ config, db, hub, orchestrator: orch, tanks, log: app.log, timings: opts.recordingTimings, fetch: opts.recorderFetch });
   if (recordings.enabled) tanks.recordings = recordings;
   app.decorate('recordings', recordings);
+  const ctx: RouteCtx = { config, db, hub, tanks, recordings };
+  const parties = new PartyScheduler(ctx, opts.discordFetch);
+  app.decorate('parties', parties);
 
   // Expected Tank failures carry their own status; everything else is a 500.
   app.setErrorHandler((err, req, reply) => {
@@ -139,6 +145,7 @@ export async function buildApp(
   // sockets don't hold shutdown open or fire presence updates against a closing DB.
   app.addHook('preClose', async () => {
     clearInterval(heartbeat);
+    await parties.stop();
     tanks.stopBackground();
     recordings.stopBackground();
     hub.closeAll();
@@ -168,7 +175,7 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ ok: true }));
 
-  const ctx: RouteCtx = { config, db, hub, tanks, recordings };
+  await app.register(partyRoutes, { prefix: '/api' });
   await app.register(authRoutes, { prefix: '/api', ...ctx });
   await app.register(codeRoutes, { prefix: '/api', ...ctx });
   await app.register(friendRoutes, { prefix: '/api', ...ctx });

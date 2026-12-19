@@ -31,10 +31,13 @@ export async function recordingRoutes(app: FastifyInstance, { recordings }: Rout
       const body: unknown = req.body ?? {};
       const keys = typeof body === 'object' && body !== null && !Array.isArray(body) ? Object.keys(body) : null;
       const stopAt = (body as { stopAt?: unknown }).stopAt ?? null;
-      if (!keys || keys.some((k) => k !== 'stopAt') || (stopAt !== null && !Number.isInteger(stopAt))) {
-        throw new TankError('Expected { stopAt: <time in ms> | null }', 400);
+      const audience = (body as { audience?: unknown }).audience;
+      if (!keys || keys.some((k) => k !== 'stopAt' && k !== 'audience') || (stopAt !== null && !Number.isInteger(stopAt)) ||
+          (audience !== undefined && audience !== 'all' && audience !== 'participants' &&
+           !(Array.isArray(audience) && audience.length > 0 && audience.every(id => typeof id === 'string' && new RegExp(UUID).test(id))))) {
+        throw new TankError('Invalid recording timer or audience', 400);
       }
-      const r = await recordings.start(req.params.id, req.user!, { stopAt: stopAt as number | null });
+      const r = await recordings.start(req.params.id, req.user!, { stopAt: stopAt as number | null, audience });
       return reply.code(201).send({ recording: { id: r.id, startedAt: r.started_at, startedBy: r.started_by_name, stopAt: r.stop_at } });
     },
   );
@@ -55,7 +58,7 @@ export async function recordingRoutes(app: FastifyInstance, { recordings }: Rout
     { schema: { params: idParams, body: { ...timerBody, required: ['stopAt'] } } },
     async (req) => {
       if (req.user!.role !== 'admin') throw new TankError('Only admins can change the recording timer', 403);
-      const r = recordings.setTimer(req.params.id, req.body.stopAt);
+      const r = recordings.setTimer(req.params.id, req.body.stopAt, req.user!.username);
       return { recording: { id: r.id, stopAt: r.stop_at } };
     },
   );
@@ -64,15 +67,15 @@ export async function recordingRoutes(app: FastifyInstance, { recordings }: Rout
   app.delete<IdParams>('/tanks/:id/recording', { schema: { params: idParams } }, async (req) => {
     if (req.user!.role !== 'admin') throw new TankError('Only admins can stop a recording', 403);
     const active = recordings.activeFor(req.params.id);
-    if (!active || !(await recordings.stop(active.id, `stopped by ${req.user!.username}`))) {
+    if (!active || !(await recordings.stop(active.id, `stopped by ${req.user!.username}`, req.user!.username))) {
       throw new TankError("This Tank isn't being recorded", 404);
     }
     return { ok: true };
   });
 
-  /** Every account can see and play recordings until they're wiped. Admins also get disk use. */
+  /** Filter by the recording audience. Admins also get disk use. */
   app.get('/recordings', async (req) => ({
-    recordings: recordings.list(),
+    recordings: recordings.list(Date.now(), req.user!.id),
     storage: req.user!.role === 'admin' ? await recordings.storage() : null,
   }));
 
@@ -84,7 +87,7 @@ export async function recordingRoutes(app: FastifyInstance, { recordings }: Rout
         querystring: { type: 'object', additionalProperties: false, properties: { part: { type: 'integer', minimum: 0, maximum: 99 } } },
       },
     },
-    async (req, reply) => sendVideo(req, reply, recordings.partPath(req.params.id, req.query.part ?? 0)),
+    async (req, reply) => sendVideo(req, reply, recordings.partPath(req.params.id, req.query.part ?? 0, req.user!.id)),
   );
 
   /** An account in the Tank shares a recording to play there (on the Tank's Recordings page). */
@@ -122,7 +125,7 @@ export async function recordingRoutes(app: FastifyInstance, { recordings }: Rout
   /** Admin wipes a recording now instead of waiting for it to expire. */
   app.delete<IdParams>('/recordings/:id', { schema: { params: idParams } }, async (req) => {
     if (req.user!.role !== 'admin') throw new TankError('Only admins can delete recordings', 403);
-    await recordings.wipe(req.params.id);
+    await recordings.wipe(req.params.id, req.user!.username);
     return { ok: true };
   });
 }

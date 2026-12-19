@@ -217,6 +217,46 @@ const migrations: string[] = [
   ALTER TABLE recordings ADD COLUMN kind TEXT NOT NULL DEFAULT 'recording' CHECK (kind IN ('recording', 'clip'));
   ALTER TABLE recordings ADD COLUMN source_id TEXT;   -- clips: the recording it was cut from (may be gone)
   `,
+  /* 13: immutable audience snapshot, NULL for all accounts */ `
+  ALTER TABLE recordings ADD COLUMN viewer_ids TEXT;
+  `,
+  /* 14: recent administrative and recording actions */ `
+  CREATE TABLE activity (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    actor TEXT,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL
+  );
+  `,
+  /* 15: one aggregate per minute, with no account or Tank identifiers */ `
+  CREATE TABLE resource_history (
+    minute INTEGER PRIMARY KEY,
+    cores REAL,
+    memory_mb REAL,
+    mbps REAL,
+    saved_bytes INTEGER NOT NULL
+  );
+  `,
+  /* 16: scheduled watch parties and durable Discord deliveries */
+  `
+  ALTER TABLE tank_invites ADD COLUMN hide_preview INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE tank_invites ADD COLUMN members_only INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE watch_parties (
+    id TEXT PRIMARY KEY, host TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    starts INTEGER NOT NULL, ends INTEGER NOT NULL, options TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled', tank TEXT REFERENCES tanks(id) ON DELETE SET NULL,
+    webhook_id TEXT, message_id TEXT, issue TEXT
+  );
+  CREATE INDEX parties_time ON watch_parties(status,starts);
+  CREATE TABLE party_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(party,kind)
+  );
+  CREATE INDEX party_due ON party_jobs(due);
+  `,
 ];
 
 /** Small key/value store for server-generated secrets. */

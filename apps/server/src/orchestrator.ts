@@ -31,6 +31,8 @@ export interface NekoMember {
 }
 
 export interface TankSpec {
+  startUrl?: string;
+  screen?: string;
   apiToken: string;
   id: string;
   udpPort: number;
@@ -42,6 +44,7 @@ export interface TankStats {
   /** Percent of one CPU core (e.g. 250 = 2.5 cores). */
   cpuPercent: number;
   memoryMb: number;
+  networkBytes?: number;
 }
 
 export interface ManagedContainer {
@@ -152,6 +155,17 @@ export class DockerOrchestrator implements Orchestrator {
   }
 
   async start(spec: TankSpec): Promise<string> {
+    if (this.cfg.nvenc) {
+      try {
+        return await this.launch(spec, true);
+      } catch (err) {
+        this.warn({ err, tankId: spec.id }, 'GPU launch failed, retrying with CPU encoding');
+      }
+    }
+    return this.launch(spec, false);
+  }
+
+  private async launch(spec: TankSpec, gpu: boolean): Promise<string> {
     const c = this.cfg;
     const udp = `${spec.udpPort}/udp`;
     const publicIp = await resolvePublicIp(c.publicHost);
@@ -160,10 +174,12 @@ export class DockerOrchestrator implements Orchestrator {
       Image: c.image,
       Labels: { [LABEL_MANAGED]: 'true', [LABEL_TANK]: spec.id },
       Env: [
-        `NEKO_DESKTOP_SCREEN=${c.screen}`,
+        ...(gpu ? ['NVIDIA_DRIVER_CAPABILITIES=compute,video,utility', 'FT_NVENC=1'] : []),
+        ...(gpu && c.broadcastPipeline ? [`FT_NVENC_BROADCAST=${c.broadcastPipeline(spec.screen ?? c.screen, true)}`] : []),
+        `NEKO_DESKTOP_SCREEN=${spec.screen ?? c.screen}`,
         // Capture at the screen's refresh rate. Neko's default is 25 fps, which against a
         // 30 Hz screen repeats/drops a frame several times a second (visible jitter).
-        `NEKO_MAX_FPS=${screenFps(c.screen)}`,
+        `NEKO_MAX_FPS=${screenFps(spec.screen ?? c.screen)}`,
         // One Neko login per person, created by the app through the API (see ensureMember),
         // kept in a file inside the container that dies with it.
         'NEKO_MEMBER_PROVIDER=file',
@@ -188,7 +204,7 @@ export class DockerOrchestrator implements Orchestrator {
         ...(c.timezone ? [`TZ=${c.timezone}`] : []),
         // Recording: how Neko encodes a broadcast. No URL or autostart here; the app starts a
         // broadcast through the API only while a recording runs (docs/RECORDING.md).
-        ...(c.broadcastPipeline ? [`${BROADCAST_PIPELINE}=${c.broadcastPipeline}`] : []),
+        ...(c.broadcastPipeline ? [`${BROADCAST_PIPELINE}=${c.broadcastPipeline(spec.screen ?? c.screen)}`] : []),
       ],
       ExposedPorts: { [udp]: {} },
       // The image's own healthcheck calls /health, but with a path prefix it lives under it.
@@ -199,6 +215,7 @@ export class DockerOrchestrator implements Orchestrator {
         Retries: 8,
       },
       HostConfig: {
+        ...(gpu ? { DeviceRequests: [{ Driver: 'nvidia', Count: 1, Capabilities: [['gpu']] }] } : {}),
         NetworkMode: c.network,
         PortBindings: { [udp]: [{ HostPort: String(spec.udpPort) }] },
         ShmSize: 2 * 1024 ** 3,
@@ -215,17 +232,23 @@ export class DockerOrchestrator implements Orchestrator {
       },
     });
     try {
-      await this.installStartPage(container, spec.name);
+      await this.installStartPage(container, spec.name, spec.startUrl);
     } catch (err) {
       // Nice-to-have: the Tank still works with Firefox's default homepage.
       this.warn({ err, tankId: spec.id }, 'could not install tank start page');
     }
-    await container.start();
+    try {
+      await container.start();
+    } catch (err) {
+      // A rejected GPU runtime can leave the Tank name reserved. Never force-remove a running Tank.
+      if (gpu) await container.remove();
+      throw err;
+    }
     return container.id;
   }
 
   /** Before Firefox first starts: add our homepage + bookmark tiles to the image's policies. */
-  private async installStartPage(container: Docker.Container, tankName: string): Promise<void> {
+  private async installStartPage(container: Docker.Container, tankName: string, startUrl?: string): Promise<void> {
     const archive = await container.getArchive({ path: FIREFOX_POLICIES });
     const chunks: Buffer[] = [];
     for await (const chunk of archive as AsyncIterable<Buffer>) chunks.push(chunk);
@@ -233,7 +256,7 @@ export class DockerOrchestrator implements Orchestrator {
     const base = current ? JSON.parse(current.toString('utf8')) : {};
     // With recording on, a Recordings tile opens the Tank-side page of recordings shared to this Tank.
     const tiles = this.cfg.recordingsUrl ? [...this.cfg.startTiles, { title: 'Recordings', url: this.cfg.recordingsUrl }] : this.cfg.startTiles;
-    const policies = Buffer.from(JSON.stringify(withFishTankPolicies(base, tiles, this.cfg.trustedSites, this.cfg.recordingsUrl ? [new URL(this.cfg.recordingsUrl).origin] : []), null, 2));
+    const policies = Buffer.from(JSON.stringify(withFishTankPolicies(base, tiles, this.cfg.trustedSites, this.cfg.recordingsUrl ? [new URL(this.cfg.recordingsUrl).origin] : [], startUrl), null, 2));
     const page = Buffer.from(startPageHtml(tankName, tiles));
 
     await container.putArchive(
@@ -265,6 +288,7 @@ export class DockerOrchestrator implements Orchestrator {
         cpu_stats: { cpu_usage: { total_usage: number }; system_cpu_usage?: number; online_cpus?: number };
         precpu_stats: { cpu_usage: { total_usage: number }; system_cpu_usage?: number };
         memory_stats: { usage?: number; stats?: { inactive_file?: number; cache?: number } };
+        networks?: Record<string, { rx_bytes: number; tx_bytes: number }>;
       };
       const cpuDelta = s.cpu_stats.cpu_usage.total_usage - s.precpu_stats.cpu_usage.total_usage;
       const sysDelta = (s.cpu_stats.system_cpu_usage ?? 0) - (s.precpu_stats.system_cpu_usage ?? 0);
@@ -272,7 +296,8 @@ export class DockerOrchestrator implements Orchestrator {
       const cpuPercent = sysDelta > 0 && cpuDelta > 0 ? (cpuDelta / sysDelta) * cpus * 100 : 0;
       const cache = s.memory_stats.stats?.inactive_file ?? s.memory_stats.stats?.cache ?? 0;
       const memoryMb = Math.max(0, (s.memory_stats.usage ?? 0) - cache) / 1024 / 1024;
-      return { cpuPercent: Math.round(cpuPercent), memoryMb: Math.round(memoryMb) };
+      const networkBytes = s.networks && Object.values(s.networks).reduce((n, net) => n + net.rx_bytes + net.tx_bytes, 0);
+      return { cpuPercent: Math.round(cpuPercent), memoryMb: Math.round(memoryMb), networkBytes };
     } catch {
       return null;
     }

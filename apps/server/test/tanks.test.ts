@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import { buildApp } from '../src/app.ts';
+import { checkSettings, recordActivity } from '../src/activity.ts';
+import { ResourceHistory, history } from '../src/resources.ts';
 import { loadConfig, type Config } from '../src/config.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { FakeOrchestrator } from './fake-orchestrator.ts';
@@ -45,6 +47,68 @@ after(async () => {
   db.close();
 });
 
+test('preset options apply at creation and reject unsafe or oversized settings', async () => {
+  const host = makeUser('preset-host');
+  const create = (options: object) => call(host, 'POST', '/tanks', { name: 'Preset', ...options });
+  for (const startUrl of ['file:///etc/hosts', 'https://user:password@example.org', 'https://example.org/|file:///a']) {
+    assert.equal((await create({ startUrl })).statusCode, 400);
+  }
+  assert.equal((await create({ screen: '1920x1080@30' })).statusCode, 400);
+  const r = await create({ startUrl: 'https://example.org', screen: '1280x720@24', friendsCanJoin: false });
+  assert.equal(r.statusCode, 201, r.body);
+  const id = r.json().tank.id;
+  await until(() => app.tanks.get(id)?.status === 'open');
+  assert.equal(app.tanks.get(id)?.friends_can_join, 0);
+  assert.equal(orch.containers.get(id)?.spec.screen, '1280x720@24');
+  assert.equal(orch.containers.get(id)?.spec.startUrl, 'https://example.org/');
+  await app.tanks.close(id, 'test');
+});
+
+test('host handoff replaces both Neko sessions and keeps the same Tank', async () => {
+  const host = makeUser('initial-host');
+  const next = makeUser('next-host');
+  const outsider = makeUser('other-host');
+  const id = await openTank(host);
+  befriend(host, next);
+  app.tanks.joinAsFriend(id, next.id);
+  await signIn(host, id);
+  await signIn(next, id);
+  const transfer = (u: U, target: U) => call(u, 'POST', `/tanks/${id}/host`, { userId: target.id });
+  assert.equal((await transfer(next, host)).statusCode, 403);
+  assert.equal((await transfer(host, outsider)).statusCode, 400);
+  const other = await openTank(next);
+  assert.equal((await transfer(host, next)).statusCode, 409);
+  await app.tanks.close(other, 'test');
+  const container = orch.containers.get(id);
+  const remove = orch.removeMember.bind(orch);
+  orch.removeMember = async (tank, token, username) => {
+    if (username === next.username) throw new Error('Neko offline');
+    await remove(tank, token, username);
+  };
+  try {
+    assert.equal((await transfer(host, next)).statusCode, 502);
+    assert.equal(app.tanks.get(id)?.host_id, host.id);
+    assert.equal(app.tanks.role(id, next.id), 'guest');
+  } finally {
+    orch.removeMember = remove;
+  }
+  await signIn(host, id);
+  const result = await transfer(host, next);
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(orch.containers.get(id), container);
+  assert.equal(app.tanks.get(id)?.host_id, next.id);
+  assert.equal(app.tanks.get(id)?.friends_can_join, 0);
+  assert.equal(app.tanks.role(id, host.id), 'guest');
+  assert.equal(app.tanks.role(id, next.id), 'host');
+  assert.equal(orch.members.get(id)?.size, 0);
+  await signIn(host, id);
+  await signIn(next, id);
+  assert.equal(orch.members.get(id)?.get(host.username)?.kind, 'member');
+  assert.equal(orch.members.get(id)?.get(next.username)?.kind, 'host');
+  assert.equal((await transfer(host, next)).statusCode, 403);
+  assert.equal((await call(next, 'DELETE', `/tanks/${id}`)).statusCode, 200);
+});
+
 function makeUser(username: string): U {
   const id = randomUUID();
   db.prepare("INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, 'x', ?)").run(id, username, username, Date.now());
@@ -54,7 +118,7 @@ function befriend(a: U, b: U) {
   const [lo, hi] = a.id < b.id ? [a.id, b.id] : [b.id, a.id];
   db.prepare("INSERT INTO friendships (user_low_id, user_high_id, status, requested_by, created_at, accepted_at) VALUES (?, ?, 'accepted', ?, ?, ?)").run(lo, hi, a.id, Date.now(), Date.now());
 }
-function call(u: U | null, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) {
+function call(u: U | null, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) {
   return app.inject({ method, url: `/api${url}`, payload, headers: { origin: ORIGIN, ...(u ? { cookie: u.cookie } : {}) } });
 }
 async function until(cond: () => boolean, ms = 1000) {
@@ -468,6 +532,85 @@ test('host can remove a guest: membership gone, Neko session disconnected, guest
   await until(() => sock.has((m) => m.type === 'tank.removed' && m.tankId === id));
   sock.ws.terminate();
   await call(host, 'DELETE', `/tanks/${id}`);
+});
+
+test('admin history aggregates open Tanks, handles resets and missing readings, and expires old samples', async () => {
+  const admin = makeUser('metrics-admin');
+  const member = makeUser('metrics-user');
+  db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id);
+  const path = '/admin/resources?hours=1';
+  assert.equal((await call(member, 'GET', path)).statusCode, 403);
+  assert.equal((await call(admin, 'GET', '/admin/resources?hours=2')).statusCode, 400);
+  const one = await openTank(admin);
+  const two = await openTank(member);
+  let bytes = 0;
+  let missing = false;
+  const sampler = new ResourceHistory(db, {
+    stats: async id => missing && id === one ? null : { cpuPercent: 150, memoryMb: 80, networkBytes: bytes },
+  });
+  const now = Date.now();
+  await sampler.sample(now - 60000);
+  bytes = 7500000;
+  await sampler.sample(now);
+  const res = await call(admin, 'GET', path);
+  assert.equal(res.statusCode, 200, res.body);
+  const samples = res.json().samples;
+  assert.equal(samples[0].mbps, null);
+  assert.equal(samples[1].mbps, 2);
+  assert.equal(samples[1].cores, 3);
+  assert.equal(samples[1].memoryMb, 160);
+  assert.equal(history(db, 24, now).samples.length, 1);
+  bytes = 1;
+  await sampler.sample(now + 60000);
+  assert.equal(history(db, 1, now + 60000).samples.at(-1)?.mbps, null);
+  missing = true;
+  await sampler.sample(now + 120000);
+  assert.equal(history(db, 1, now + 120000).samples.at(-1)?.cores, null);
+  await app.tanks.close(one, 'test');
+  await app.tanks.close(two, 'test');
+  await sampler.sample(now + 8 * 86400000);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM resource_history').get()?.n, 1);
+  assert.equal(db.prepare('SELECT cores FROM resource_history').get()?.cores, 0);
+});
+
+test('maintenance blocks creation only, persists in settings and records admin changes once', async () => {
+  const admin = makeUser('maintenance-admin');
+  db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id);
+  const member = makeUser('maintenance-member');
+  befriend(admin, member);
+  const id = await openTank(member);
+  const set = (u: U, enabled: boolean) => call(u, 'PUT', '/admin/maintenance', { enabled });
+  assert.equal((await set(member, true)).statusCode, 403);
+  try {
+    assert.equal((await set(admin, true)).statusCode, 200);
+    assert.equal((await set(admin, true)).statusCode, 200);
+    assert.equal((await call(member, 'GET', '/tanks')).json().maintenance, true);
+    assert.equal(db.prepare("SELECT value FROM settings WHERE key='maintenance'").get()?.value, '1');
+    assert.equal((await call(admin, 'POST', '/tanks', { name: 'Paused' })).statusCode, 503);
+    assert.equal((await call(admin, 'POST', `/tanks/${id}/join`)).statusCode, 200);
+    assert.equal(app.tanks.get(id)?.status, 'open');
+    const overview = (await call(admin, 'GET', '/admin/overview')).json();
+    assert.equal(overview.activity.filter((a: { actor: string }) => a.actor === admin.username).length, 1);
+    assert.equal(overview.activity[0].action, 'Enabled maintenance');
+  } finally {
+    await set(admin, false);
+    await app.tanks.close(id, 'test');
+  }
+  const next = await openTank(admin);
+  await app.tanks.close(next, 'test');
+});
+
+test('activity retains 1000 events and compares only approved configuration fields', () => {
+  const store = openDb(':memory:');
+  try {
+    for (let i = 0; i < 1001; i++) recordActivity(store, null, 'Test', String(i));
+    checkSettings(store, config);
+    checkSettings(store, { ...config, dbPath: 'private-path', tanks: { ...config.tanks, maxTanks: 9 } });
+    const entries = store.prepare('SELECT * FROM activity ORDER BY id DESC').all();
+    assert.equal(entries.length, 1000);
+    assert.match(String(entries[0]?.target), /maxTanks/);
+    assert.ok(!JSON.stringify(entries).includes('private-path'));
+  } finally { store.close(); }
 });
 
 test('admin dashboard: admins only, shows live Tanks with stats; disabling evicts the user everywhere', async () => {

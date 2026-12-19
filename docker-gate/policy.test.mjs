@@ -108,3 +108,21 @@ test('container list is always forced to the managed label', () => {
   assert.deepEqual(JSON.parse(out.searchParams.get('filters')).label, ['fishtank.managed=true']);
   assert.equal(stripVersion('/v1.51/containers/json'), '/containers/json');
 });
+
+test('only the opt-in viewer may request a single NVIDIA GPU', () => {
+  const body = good();
+  body.Image = 'localhost/fishtank-viewer:dev';
+  const policy = loadPolicyConfig({ TANK_ENCODER: 'nvenc', TANK_IMAGE: body.Image });
+  body.Env.push('NVIDIA_DRIVER_CAPABILITIES=compute,video,utility');
+  const gpu = { Driver: 'nvidia', Count: 1, Capabilities: [['gpu']] };
+  body.HostConfig.DeviceRequests = [gpu];
+  assert.equal(checkCreate(body, policy, ID), null);
+  assert.ok(checkCreate(body, { ...policy, nvenc: false }, ID));
+  for (const change of [{ Count: -1 }, { Driver: 'other' }, { Options: {} }, { Capabilities: [['all']] }]) {
+    body.HostConfig.DeviceRequests = [{ ...gpu, ...change }];
+    assert.ok(checkCreate(body, policy, ID));
+  }
+  body.HostConfig.DeviceRequests = [gpu];
+  body.Env.push('NVIDIA_VISIBLE_DEVICES=all');
+  assert.ok(checkCreate(body, policy, ID));
+});

@@ -61,7 +61,7 @@ export function RecordingsPage({ openId, isAdmin }: { openId: string | null; isA
           )}
         </div>
         <p className="muted small">
-          Recordings of Tanks, for everyone with an account. Each is deleted automatically a few days after it ends. Anyone
+          Recordings available to you are deleted automatically after the retention period. Anyone
           watching can save their own copy, so deleting only removes the server's copy.
         </p>
         {error && <p className="error">{error}</p>}
@@ -202,7 +202,7 @@ function Player({ rec, now, isAdmin, onDelete }: { rec: Recording; now: number; 
           <span className="muted small">The stream dropped and resumed, so it's in parts.</span>
         </div>
       )}
-      <ShareToTank rec={rec} />
+      {rec.restricted ? <p className="muted small">Restricted audience · Shared playback disabled</p> : <ShareToTank rec={rec} />}
       <p className="muted small">
         {rec.kind === 'clip' ? 'Clipped' : 'Recorded'} by {rec.startedBy} on {new Date(rec.startedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} ·{' '}
         {clock(rec.durationMs ?? 0)} · {bytes(rec.sizeBytes)}

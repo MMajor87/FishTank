@@ -10,7 +10,7 @@ import { openDb, type DB } from '../src/db.ts';
 import { ensureBootstrapCode } from '../src/codes.ts';
 import { SESSION_COOKIE } from '../src/sessions.ts';
 import { base32Decode, base32Encode, hotp, verifyTotp } from '../src/totp.ts';
-import { backupDatabase } from '../src/backups.ts';
+import { backupDatabase, verifyBackup } from '../src/backups.ts';
 import { verifyPassword } from '../src/security.ts';
 
 const ORIGIN = 'http://localhost:3000';
@@ -121,6 +121,8 @@ test('backups: consistent copy of the live DB, keeps only the newest N', () => {
       const t = new Date(2020, 0, 1 + i);
       utimesSync(join(dir, name), t, t);
     });
+    assert.throws(() => verifyBackup(join(dir, old[0]!), join(dir, 'broken.sqlite')), /not a database/);
+    rmSync(join(dir, 'broken.sqlite'));
     const path = backupDatabase(db, dir, 2);
     const files = readdirSync(dir);
     assert.equal(files.length, 2);

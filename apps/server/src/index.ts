@@ -1,4 +1,5 @@
 import { loadConfig } from './config.ts';
+import { checkSettings } from './activity.ts';
 import { openDb } from './db.ts';
 import { buildApp } from './app.ts';
 import { ensureBootstrapCode } from './codes.ts';
@@ -8,6 +9,7 @@ import { buildTankPlayback } from './tankplayback.ts';
 
 const config = loadConfig();
 const db = openDb(config.dbPath);
+checkSettings(db, config);
 const app = await buildApp({ config, db });
 
 const bootstrap = ensureBootstrapCode(db);
@@ -36,4 +38,5 @@ await app.listen({ host: config.host, port: config.port });
 if (playback) await playback.listen({ host: config.recording.tankHost, port: config.recording.tankPort });
 await app.tanks.startBackground();
 await app.recordings.startBackground();
+app.parties.start();
 if (config.backupDir) scheduleBackups(db, config.backupDir, config.backupKeep, app.log);

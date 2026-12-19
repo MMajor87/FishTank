@@ -11,6 +11,8 @@ export interface RecordingConfig {
   maxHours: number;
   /** Refuse to start when the recordings disk has less free space than this. */
   minFreeGb: number;
+  quotaGb: number;
+  pruneOldest: boolean;
   /** Where Tanks push (the recorder's RTMP address on the Tank network). */
   rtmpUrl: string;
   /** The recorder's playback server, which cuts clips out of live recordings. */
@@ -33,6 +35,7 @@ export interface TankConfig {
   /** Public origin Tanks are served from (separate from the app origin on purpose). */
   origin: string;
   image: string;
+  nvenc?: boolean;
   /** Docker network Tank containers join (Caddy and the app are on it too). */
   network: string;
   /** Hostname/IP viewers use to reach the WebRTC UDP ports (Neko NAT1TO1). */
@@ -56,7 +59,7 @@ export interface TankConfig {
   /** How often to refresh each Tank's home-page screenshot preview (0 = no previews). */
   previewMinutes: number;
   /** Neko broadcast pipeline for recording (null = recording off: Tanks get none). */
-  broadcastPipeline: string | null;
+  broadcastPipeline: ((screen?: string, nvenc?: boolean) => string) | null;
   /** The Tank-side Recordings page, added to the start page and bookmarks (null = recording off). */
   recordingsUrl: string | null;
 }
@@ -69,6 +72,7 @@ export interface Config {
   appOrigins: string[];
   /** Base URL used in generated links (first app origin). */
   publicUrl: string;
+  discord: { webhook: string | null; roleId: string | null; members: boolean };
   cookieSecure: boolean;
   /** Fastify trustProxy value: false, or a CIDR/IP list of trusted proxies (Caddy). */
   trustProxy: boolean | string;
@@ -90,9 +94,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((o) => o.trim().replace(/\/$/, ''))
     .filter(Boolean);
   const [lo, hi] = (env.TANK_UDP_PORTS ?? '59000-59009').split('-').map(Number);
+  const nvenc = env.TANK_ENCODER === 'nvenc';
+  if (nvenc && env.TANK_IMAGE !== 'localhost/fishtank-viewer:dev') {
+    throw new Error('NVENC requires TANK_IMAGE=localhost/fishtank-viewer:dev');
+  }
   const screen = env.TANK_SCREEN ?? '1280x720@30';
   const maxHours = Number(env.TANK_MAX_HOURS ?? 8);
   const recordingEnabled = env.RECORDING_ENABLED === 'true';
+  const webhook = env.DISCORD_WEBHOOK_URL?.trim() || null;
+  const roleId = env.DISCORD_ROLE_ID?.trim() || null;
+  if (webhook && !/^https:\/\/discord\.com\/api\/webhooks\/\d{15,22}\/[\w.-]{20,}$/.test(webhook)) {
+    throw new Error('Invalid DISCORD_WEBHOOK_URL. Copy a Discord channel webhook URL without query parameters.');
+  }
+  if (roleId && !/^\d{15,22}$/.test(roleId)) throw new Error('Invalid DISCORD_ROLE_ID');
   const recordingTankUrl = (env.RECORDING_TANK_URL ?? 'http://10.88.2.2:3001').replace(/\/$/, '');
   return {
     host: env.HOST ?? '127.0.0.1',
@@ -100,6 +114,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dbPath: env.DB_PATH ?? './data/fishtank.sqlite',
     appOrigins,
     publicUrl: appOrigins[0] ?? 'http://localhost:3000',
+    discord: { webhook, roleId, members: env.DISCORD_ALLOW_MEMBERS === 'true' },
     cookieSecure: env.COOKIE_SECURE !== 'false',
     trustProxy: !trust || trust === 'false' ? false : trust === 'true' ? true : trust,
     sessionDays: Number(env.SESSION_DAYS ?? 30),
@@ -108,6 +123,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupDir: env.BACKUP_DIR?.trim() || null,
     backupKeep: Number(env.BACKUP_KEEP ?? 14),
     tanks: {
+      nvenc,
       origin: (env.TANK_ORIGIN ?? 'http://localhost:8081').replace(/\/$/, ''),
       image: env.TANK_IMAGE ?? 'ghcr.io/m1k1o/neko/firefox:3',
       network: env.TANK_NETWORK ?? 'fishtank-tanks',
@@ -126,8 +142,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       previewMinutes: Math.max(0, Number(env.TANK_PREVIEW_MINUTES ?? 10) || 0),
       timezone: /^[A-Za-z0-9_+\-/]{1,64}$/.test(env.TANK_TIMEZONE ?? env.TZ ?? '') ? (env.TANK_TIMEZONE ?? env.TZ)! : null,
       broadcastPipeline: recordingEnabled
-        ? broadcastPipeline({
-            fps: screenFps(screen),
+        ? (selectedScreen = screen, hardware = false) => broadcastPipeline({
+            hardware,
+            fps: screenFps(selectedScreen),
             videoKbps: clampInt(env.RECORDING_VIDEO_KBPS, 2500, 300, 20_000),
             audioKbps: clampInt(env.RECORDING_AUDIO_KBPS, 128, 32, 320),
             preset: X264_PRESETS.has(env.RECORDING_PRESET ?? '') ? env.RECORDING_PRESET! : 'veryfast',
@@ -141,6 +158,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       keepDays: clampNum(env.RECORDING_KEEP_DAYS, 7, 0.01, 365),
       maxHours: clampNum(env.RECORDING_MAX_HOURS, maxHours, 0.01, 48),
       minFreeGb: clampNum(env.RECORDING_MIN_FREE_GB, 10, 0, 100_000),
+      quotaGb: clampNum(env.RECORDING_QUOTA_GB, 0, 0, 100_000),
+      pruneOldest: env.RECORDING_PRUNE_OLDEST === 'true',
       rtmpUrl: (env.RECORDER_RTMP ?? 'rtmp://10.88.2.5:1935').replace(/\/$/, ''),
       playbackUrl: (env.RECORDER_PLAYBACK ?? 'http://10.88.2.5:9996').replace(/\/$/, ''),
       clipSeconds: clampInt(env.RECORDING_CLIP_SECONDS, 60, 5, 600),
@@ -167,13 +186,18 @@ const X264_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'f
  * frame rate, and a keyframe every 2 s. Neko fills in {url}, {display} and {device}. With a
  * pipeline set, Neko ignores its own *_BITRATE / _PRESET settings. See docs/RECORDING.md.
  */
-export function broadcastPipeline(o: { fps: number; videoKbps: number; audioKbps: number; preset: string }): string {
+export function broadcastPipeline(o: { hardware?: boolean; fps: number; videoKbps: number; audioKbps: number; preset: string }): string {
   return [
     `flvmux name=mux streamable=true ! rtmpsink location='{url} live=1'`,
     `pulsesrc device={device} ! audio/x-raw,channels=2 ! audioconvert ! queue ! voaacenc bitrate=${o.audioKbps * 1000} ! mux.`,
     `ximagesrc display-name={display} show-pointer=true use-damage=false ! video/x-raw,framerate=${o.fps}/1 ! videoconvert`,
-    `! video/x-raw,format=I420 ! queue ! x264enc threads=4 bitrate=${o.videoKbps} key-int-max=${o.fps * 2} byte-stream=true`,
-    `tune=zerolatency speed-preset=${o.preset} ! video/x-h264,profile=high ! mux.`,
+    ...(o.hardware ? [
+      `! video/x-raw,format=NV12 ! queue ! nvh264enc preset=p3 tune=low-latency zerolatency=true bitrate=${o.videoKbps} gop-size=${o.fps * 2}`,
+      '! video/x-h264,profile=high,stream-format=avc,alignment=au ! mux.',
+    ] : [
+      `! video/x-raw,format=I420 ! queue ! x264enc threads=4 bitrate=${o.videoKbps} key-int-max=${o.fps * 2} byte-stream=true`,
+      `tune=zerolatency speed-preset=${o.preset} ! video/x-h264,profile=high ! mux.`,
+    ]),
   ].join(' ');
 }
 

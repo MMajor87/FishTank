@@ -154,7 +154,9 @@ function writePart(id: string, name: string, durationMs: number) {
 test('config: the broadcast pipeline is only set when recording is on, and plays in browsers', () => {
   assert.equal(loadConfig({}).tanks.broadcastPipeline, null);
   assert.equal(loadConfig({}).recording.enabled, false);
-  const p = loadConfig({ RECORDING_ENABLED: 'true', TANK_SCREEN: '1920x1080@60', RECORDING_PRESET: 'bogus; rm -rf' }).tanks.broadcastPipeline!;
+  const pipeline = loadConfig({ RECORDING_ENABLED: 'true', TANK_SCREEN: '1920x1080@60', RECORDING_PRESET: 'bogus; rm -rf' }).tanks.broadcastPipeline!;
+  const p = pipeline();
+  assert.match(pipeline('1280x720@24'), /framerate=24\/1.*key-int-max=48/);
   assert.match(p, /format=I420/);
   assert.match(p, /profile=high/);
   assert.match(p, /framerate=60\/1/);
@@ -454,6 +456,29 @@ test('max length, startup reconcile, retention sweep and orphan cleanup', async 
   await app.tanks.close(tankId, 'test');
 });
 
+test('low space stops simultaneous recordings without closing their Tanks', async () => {
+  const tanks: string[] = [];
+  const reserve = config.recording.minFreeGb;
+  try {
+    for (const name of ['space-a', 'space-b']) {
+      const admin = makeUser(name, 'admin');
+      const id = await openTank(admin);
+      tanks.push(id);
+      const start = await call(admin, 'POST', `/tanks/${id}/recording`, {}, {});
+      assert.equal(start.statusCode, 201, start.body);
+    }
+    config.recording.minFreeGb = Number.MAX_SAFE_INTEGER;
+    await app.recordings.tick();
+    for (const id of tanks) {
+      assert.equal(app.recordings.activeFor(id), null);
+      assert.equal(app.tanks.get(id)?.status, 'open');
+    }
+  } finally {
+    config.recording.minFreeGb = reserve;
+    for (const id of tanks) await app.tanks.close(id, 'test');
+  }
+});
+
 test('recording timer: set at start, changed or cleared while live, stops on time', async () => {
   const admin = makeUser('t-admin', 'admin');
   const member = makeUser('t-member');
@@ -648,6 +673,73 @@ test('clips: any account in a recorded Tank saves the last minute; guests and ou
   assert.equal((await call(admin, 'DELETE', `/tanks/${tankId}/recording`)).statusCode, 200);
   assert.equal((await clip(member)).statusCode, 409);
   assert.ok(app.recordings.get(id));
+});
+
+test('restricted audiences apply to listing, clips, byte ranges and shared playback', async () => {
+  const host = makeUser('scope-host', 'admin');
+  const member = makeUser('scope-member');
+  const friend = makeUser('scope-friend');
+  const tank = await openTank(host, member);
+  const start = (audience: unknown) => call(host, 'POST', `/tanks/${tank}/recording`, {}, { audience });
+  assert.equal((await start('invalid')).statusCode, 400);
+  assert.equal((await start([friend.id])).statusCode, 400);
+  assert.equal((await start('participants')).statusCode, 201);
+  const active = app.recordings.activeFor(tank)!;
+  const clip = await call(member, 'POST', `/tanks/${tank}/clip`);
+  assert.equal(clip.statusCode, 201, clip.body);
+  const id = clip.json().clip.id;
+  const video = (u: U) => call(u, 'GET', `/recordings/${id}/video`, { range: 'bytes=0-7' });
+  assert.equal((await video(member)).statusCode, 206);
+  assert.equal((await video(friend)).statusCode, 404);
+  assert.equal(app.recordings.partPath(id, 0), null);
+  assert.ok(!app.recordings.readyList().some(r => r.id === id));
+  assert.equal((await call(host, 'POST', `/tanks/${tank}/playback`, {}, { recordingId: id })).statusCode, 404);
+  await app.recordings.stop(active.id, 'test');
+  const [lo, hi] = [host.id, friend.id].sort();
+  db.prepare("INSERT INTO friendships (user_low_id,user_high_id,status,requested_by,created_at,accepted_at) VALUES (?,?,'accepted',?,?,?)")
+    .run(lo!, hi!, host.id, Date.now(), Date.now());
+  const selected = await start([friend.id]);
+  assert.equal(selected.statusCode, 201, selected.body);
+  const selectedId = selected.json().recording.id;
+  const listed = async (u: U) => (await call(u, 'GET', '/recordings')).json().recordings.map((r: { id: string }) => r.id);
+  assert.ok((await listed(friend)).includes(selectedId));
+  assert.ok(!(await listed(member)).includes(selectedId));
+  assert.equal((await call(member, 'POST', `/tanks/${tank}/clip`)).statusCode, 403);
+  await app.tanks.close(tank, 'test');
+  assert.equal((await video(member)).statusCode, 206);
+});
+
+test('quota stops live recordings and rejects new writes, pruning only by opt-in', async () => {
+  const admin = makeUser('quota-host', 'admin');
+  const tank = await openTank(admin);
+  const start = () => call(admin, 'POST', `/tanks/${tank}/recording`);
+  const id = (await start()).json().recording.id;
+  const old = randomUUID();
+  const newer = randomUUID();
+  const base = (db.prepare("SELECT COALESCE(SUM(size_bytes),0) AS n FROM recordings WHERE status='ready'").get() as {n:number}).n;
+  try {
+    mkdirSync(join(dir, 'raw', id), { recursive: true });
+    writeFileSync(join(dir, 'raw', id, 'segment.mp4'), Buffer.alloc(4096));
+    config.recording.quotaGb = 1024 / 1024 ** 3;
+    assert.equal((await call(admin, 'POST', `/tanks/${tank}/clip`)).statusCode, 507);
+    await app.recordings.tick();
+    assert.equal(app.recordings.activeFor(tank), null);
+    assert.equal((await start()).statusCode, 507);
+    for (const [i, key] of [old, newer].entries()) {
+      db.prepare("INSERT INTO recordings (id,tank_name,started_by_name,key_hash,status,started_at,ended_at,size_bytes) VALUES (?,'demo','host','hash','ready',0,?,1024)").run(key, i+1);
+    }
+    config.recording.quotaGb = (base + 1500) / 1024 ** 3;
+    await app.recordings.sweep();
+    assert.ok(app.recordings.get(old));
+    config.recording.pruneOldest = true;
+    await app.recordings.sweep();
+    assert.equal(app.recordings.get(old), null);
+    assert.ok(app.recordings.get(newer));
+  } finally {
+    config.recording.quotaGb = 0;
+    config.recording.pruneOldest = false;
+    await app.tanks.close(tank, 'test');
+  }
 });
 
 test('mp4 duration comes from the movie header', async () => {

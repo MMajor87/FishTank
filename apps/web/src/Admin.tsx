@@ -4,6 +4,7 @@ import { bytes, clock } from './recording.tsx';
 import { useRealtimeEvent } from './realtime.ts';
 import { Link } from './router.tsx';
 import { Avatar } from './Avatar.tsx';
+import { ResourceCharts } from './ResourceCharts.tsx';
 
 const ago = (ms: number | null) => {
   if (!ms) return '—';
@@ -19,6 +20,7 @@ const left = (ms: number) => {
 };
 
 export function AdminPage({ me }: { me: string }) {
+  const [testMessage, setTestMessage] = useState('');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState('');
   /** null = recording is off on this server. */
@@ -44,6 +46,7 @@ export function AdminPage({ me }: { me: string }) {
     return () => clearInterval(t);
   }, []);
   useRealtimeEvent((e) => {
+    if (e.type === 'maintenance') load();
     if (e.type === 'presence' || e.type === 'connected' || e.type === 'tank.updated' || e.type === 'tank.closed') load();
     if (e.type === 'recordings.changed' || e.type === 'tank.recording' || e.type === 'connected') loadRecordings();
   });
@@ -69,6 +72,19 @@ export function AdminPage({ me }: { me: string }) {
         ← Home
       </Link>
       {error && <p className="error">{error}</p>}
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Maintenance {data.maintenance ? 'on' : 'off'}</h2>
+          <button className="small-btn" onClick={() => act(() => api.setMaintenance(!data.maintenance),
+            data.maintenance ? 'Allow new Tanks again?' : 'Pause new Tanks until an admin ends maintenance?')}>
+            {data.maintenance ? 'End maintenance' : 'Start maintenance'}
+          </button>
+        </div>
+        <p className="small muted">{data.maintenance
+          ? 'New Tanks are paused. Existing Tanks and recordings can finish. Maintenance stays on across restarts.'
+          : 'Pause new Tanks before an upgrade. Existing sessions stay open.'}</p>
+      </section>
 
       <section className="card">
         <div className="card-head">
@@ -131,6 +147,24 @@ export function AdminPage({ me }: { me: string }) {
         )}
       </section>
 
+      <ResourceCharts />
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Discord announcements</h2>
+          {data.discord.enabled && <button onClick={() => {
+            if (!confirm('Send a test message to the configured Discord channel?')) return;
+            setTestMessage('Sending…');
+            api.discordTest().then(() => setTestMessage('Discord confirmed delivery.'),
+              e => setTestMessage(e instanceof ApiError ? e.message : 'Test failed'));
+          }} disabled={testMessage === 'Sending…'}>Send test message</button>}
+        </div>
+        <p className="small muted">{data.discord.enabled
+          ? `${data.discord.members ? 'All hosts' : 'Only admins'} can post. Role mentions are ${data.discord.role ? 'available to admins' : 'off'}. See Activity log for delivery results.`
+          : 'Off. Set DISCORD_WEBHOOK_URL on the server to enable announcements and reminders.'}</p>
+        {testMessage && <p role="status">{testMessage}</p>}
+      </section>
+
       {recs?.storage && (
         <section className="card">
           <div className="card-head">
@@ -143,6 +177,12 @@ export function AdminPage({ me }: { me: string }) {
             {recs.recordings.filter((r) => r.status === 'ready').length} saved · {bytes(recs.storage.usedBytes)} used ·{' '}
             {bytes(recs.storage.freeBytes)} free on the recordings disk · kept {recs.storage.keepDays} days after they end
           </p>
+          {recs.storage.quotaGb > 0 && (
+            <p className="small">
+              Quota {recs.storage.quotaGb} GB · {recs.storage.pruneOldest ? 'Oldest recordings may be deleted early' : 'No early deletion'}
+              {recs.storage.usedBytes >= recs.storage.quotaGb * 1024 ** 3 && ' · Quota reached. New recordings and clips are blocked.'}
+            </p>
+          )}
           {recs.storage.freeBytes !== null && recs.storage.freeBytes < recs.storage.minFreeGb * 1024 ** 3 && (
             <p className="error">Less than {recs.storage.minFreeGb} GB free: new recordings can't start until space is freed.</p>
           )}
@@ -260,6 +300,27 @@ export function AdminPage({ me }: { me: string }) {
       </section>
 
       <SignupCodes all />
+
+      <section className="card">
+        <details>
+          <summary>Activity log · latest 100 events</summary>
+          {data.activity.length === 0 ? <p className="muted">No activity recorded yet.</p> : (
+            <div className="table-scroll">
+              <table className="codes">
+                <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+                <tbody>{data.activity.map(event => (
+                  <tr key={event.id}>
+                    <td>{new Date(event.at).toLocaleString()}</td>
+                    <td>{event.actor ? '@' + event.actor : 'System'}</td>
+                    <td>{event.action}</td>
+                    <td>{data.users.find(u => u.id === event.target)?.username ?? (event.target || '—')}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+        </details>
+      </section>
 
       <section className="card">
         <div className="card-head">

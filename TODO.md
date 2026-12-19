@@ -1,4 +1,38 @@
-# FishTank maintenance
+# FishTank TODO
+
+## Proposals for review
+
+These are candidates for discussion. Check a box once the proposal has been reviewed and record the decision beside it. The order below is a suggested starting point.
+
+### Suggested first reviews
+
+1. [x] **Protect disk space during recording.** Tested simultaneous simulated Tanks and a real broadcast stopped by raising the configured reserve.
+2. [x] **Automate continuous integration.** Added Docker gate tests to `npm test` and GitHub Actions checks for pushes and pull requests. Local checks passed. Confirm the first hosted run after pushing.
+3. [x] **Add viewer connection diagnostics.** Tested the panel with a WebRTC loopback stream and checked that Neko serves its script. A remote viewer session remains untested.
+4. [x] **Test browser workflows end to end.** Playwright covers registration, Tank creation, guest access, recording controls and video playback with simulated Tank and recorder services.
+5. [x] **Verify backups and restores.** Each daily snapshot is restored to an isolated file and checked before rotation. Tests cover valid and corrupt copies.
+6. [x] **Set recording storage quotas.** Added an optional soft quota and separate oldest-first cleanup setting. Both are off by default.
+7. [x] **Offer recording access controls.** Added fixed audiences for recordings and clips. Shared playback excludes restricted recordings.
+8. [x] **Save Tank presets.** Added account-specific browser presets for starting URL, resolution, frame rate and friend drop-in.
+9. [x] **Transfer Tank ownership.** Both accounts reconnected with the correct Neko roles during a live recording in the isolated Docker test.
+
+### Additional reliability and administration work
+
+- [x] **Automate recording integration tests.** Run `npm run test:containers` for real Neko and MediaMTX coverage, including clip timing, stream recovery, finalization and playback.
+- [x] **Add an admin activity log.** The admin page shows the latest 100 actions and configuration changes. SQLite retains 1,000 events.
+- [x] **Add maintenance mode.** Admins can pause creation without interrupting live Tanks. The setting persists across restarts.
+
+### Longer-term ideas
+
+- [ ] **Adapt streaming quality.** Explore adjusting quality for individual viewers on slower connections.
+- [x] **Improve mobile and tablet usability.** Added compact navigation, touch-friendly friend actions and room controls. Tested phone and tablet widths with touch emulation.
+- [x] **Show historical resource usage.** Added admin graphs for CPU, memory, network traffic and saved media. One-minute samples are kept for seven days.
+- [x] **Schedule watch parties.** Added individual and weekly dates, friend invitations, optional automatic opening and reminders.
+- [x] **Discord webhooks.** Announcements, reminders, live invites, cancellation and rescheduling. Test delivery against a real channel after configuration.
+- [ ] **Discord bot integration (later).** Keep webhook-only setup available. Explore account linking, interactive RSVPs, opt-in direct reminders, native Discord scheduled events and slash commands for scheduling or opening Tanks. Enforce FishTank permissions for each command and avoid duplicate webhook notifications.
+- [x] **Support optional hardware encoding.** NVIDIA NVENC for live video and recordings with CPU fallback at startup.
+
+## Completed maintenance
 
 Based on the December 18, 2026 review. Versions below are targets from that review.
 

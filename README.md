@@ -320,10 +320,119 @@ recreated:
 docker compose up -d app docker-gate egress
 ```
 
+### Tank presets and ownership
+
+Open **Tank settings and presets** under New Tank. Enter a Tank name, optionally set
+an HTTP or HTTPS starting address, choose a resolution and frame rate, and set friend
+drop-in. Choose **Save preset** to remember these settings on this browser for this
+account. Selecting a preset fills the form. **New Tank** starts the session. The
+server rejects settings above `TANK_SCREEN`. Local presets survive draining a Tank
+and signing out. Avoid putting sensitive links in them and use **Forget** to remove one.
+
+The host can choose **Make host** beside another account in an open Tank. Temporary
+guests and members at their hosting limit are ineligible. Both accounts reconnect to
+Neko with new permissions. The browser, recording, expiry time and existing invitations
+stay in place. Friend drop-in turns off until the new host enables it. Legacy Tanks
+with shared passwords must be drained and recreated before using this feature.
+
+### Watch parties and Discord webhooks
+
+Choose **Schedule party** on the home page. Enter the date in your browser's local time
+zone, duration, message and optional saved Tank preset. Weekly scheduling creates up to
+eight separate dates that you can move or cancel individually. The server stores a copy
+of the preset for each date, including the starting URL. Avoid private tokens in URLs.
+Without a preset, scheduled Tanks start with friend drop-in off.
+
+Selected friends see the party in FishTank and receive a Tank invitation when it opens
+if they are still friends. Connected hosts and invitees can receive reminders 24 hours,
+60 minutes, 30 minutes and 15 minutes before the event. Only future reminders are queued.
+You can open a Tank manually from 15 minutes before the start or set it to open
+automatically at the start or 5 or 10 minutes before. Capacity, maintenance, idle and
+lifetime rules still apply. Automatic opening retries until 15 minutes after the start
+or the event ends, whichever comes first. A Tank can close early if nobody joins.
+
+**Discord is optional.** Scheduling works without any Discord credentials.
+
+1. In the destination Discord channel, open **Edit Channel → Integrations → Webhooks**.
+   Create a webhook and copy its URL. Choose a private channel if appropriate.
+2. Set `DISCORD_WEBHOOK_URL` in the server's `.env` file to the copied
+   `https://discord.com/api/webhooks/…` URL. Keep this credential secret. Confirm the
+   first `APP_ORIGIN` is the public FishTank address that invitees can open.
+3. Keep `DISCORD_ALLOW_MEMBERS=false` for admin-only posting or set it to `true` to
+   allow all registered hosts to post. To offer an optional admin-only role mention,
+   set `DISCORD_ROLE_ID` to a numeric role ID. No roles are mentioned by default.
+4. After installing these changes, recreate the app with `docker compose up -d --build app`.
+   **Admin → Discord announcements → Send test message** posts to the configured channel.
+   The admin activity log records delivery results without the webhook URL or invite code.
+
+Check **Announce in Discord** when scheduling. Each date gets its own announcement
+with a Discord-localized time. The original is edited when the date changes, the Tank
+opens, or the event ends or is cancelled. Reminders and the opening alert are separate
+posts. Earlier reminder posts remain in the channel. A role mention applies to new posts
+for that event. Change the posting channel by replacing the webhook. Previously scheduled
+events will not automatically post to a different webhook ID.
+
+The default link goes to FishTank without granting Tank access. Hosts can opt in to
+posting a live invite for signed-in accounts or for accounts and temporary guests.
+These links can be forwarded, have up to 20 uses, omit screenshot previews, and expire
+with the Tank. To send an invite from an existing Tank, use **Invite link → Discord invite**.
+Use **Active links** to revoke it. Revoking a link does not remove people already inside.
+
+Schedules and queued deliveries survive server restarts. Temporary webhook failures
+retry up to four times. A delivery can appear twice if Discord accepted the post but
+the confirmation was lost. FishTank does not need a bot or a public Discord callback.
+
+### NVIDIA hardware encoding (optional)
+
+CPU encoding is the default. On a Docker host with NVIDIA GPU access and H.264
+NVENC support, build the viewer with `docker build --pull -t localhost/fishtank-viewer:dev viewer`.
+Set both lines in `.env` and run `docker compose up -d --build docker-gate app` during maintenance.
+
+```dotenv
+TANK_IMAGE=localhost/fishtank-viewer:dev
+TANK_ENCODER=nvenc
+```
+
+Each new Tank requests one GPU, exposing the NVIDIA driver to the browser container.
+Live video uses H.264 at 4 Mbps. Recording uses a separate H.264 session with
+`RECORDING_VIDEO_KBPS`. The x264 preset only applies on CPU. Audio stays on CPU.
+See [Neko capture configuration](https://neko.m1k1o.net/docs/v3/configuration/capture)
+for pipeline details. Rebuild the local viewer regularly for browser security fixes.
+
+If Docker rejects the GPU launch, the app logs a warning and retries on CPU.
+The viewer also tests encoding at the requested resolution before starting Neko.
+Check `docker exec tank-<id> grep FishTank /var/log/neko/neko.log` for probe results.
+The probe reserves no sessions. Other Tanks can exhaust capacity after startup,
+and an active stream cannot switch encoders automatically. Set `TANK_ENCODER=cpu`
+and recreate the app and gate to revert for new Tanks.
+
+To verify in isolation from PowerShell, run
+`$env:TANK_ENCODER='nvenc'; npm.cmd run test:containers` in a fresh shell.
+Use `$env:TEST_NVENC_FALLBACK='1'; npm.cmd run test:containers` to test the
+same viewer without GPU access. These checks exercise recording and validate the
+startup selection. Check live playback separately with a browser.
+
+### Viewer diagnostics (optional)
+
+Build the local Firefox variant with `docker build --pull -t localhost/fishtank-viewer:dev viewer`.
+Set `TANK_IMAGE=localhost/fishtank-viewer:dev` in `.env` and run
+`docker compose up -d --build docker-gate app` during maintenance. New Tanks have a
+**Connection** disclosure near the upper right. Open it to sample round-trip time,
+video resolution, bitrate, cumulative packet loss and dropped frames every two seconds.
+The numbers stay in the viewer's browser. A dash means no measurement yet.
+
+This local tag skips the daily registry refresh. Repeat the build with `--pull` to
+pick up upstream patches. Remove the override and recreate both services to return
+to the stock image and automatic updates.
+
 ### Recording (optional)
 
-Off by default. When it's on, admins can record a Tank they're in, and every account can watch
-the recordings until they're wiped. See [docs/RECORDING.md](docs/RECORDING.md) for how it works.
+Off by default. An admin in the Tank chooses who can replay the recording before pressing
+**Record**. Existing recordings and the default choice allow every signed-in account.
+Other choices are the accounts in the Tank at the start, or the recording admin and
+selected friends. Membership and friendship changes after recording starts do not change
+this audience. Restricted recordings and their clips are unavailable in shared Tank playback,
+including to the recording admin. Eligible accounts can play them in their personal library.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -334,21 +443,23 @@ the recordings until they're wiped. See [docs/RECORDING.md](docs/RECORDING.md) f
 | `RECORDING_VIDEO_KBPS` / `RECORDING_AUDIO_KBPS` | `2500` / `128` | Recording bitrates. 2500 kbps is about 1.2 GB per hour. |
 | `RECORDING_PRESET` | `veryfast` | x264 speed preset. Slower presets give smaller files but use more of the Tank's CPU. |
 | `RECORDINGS_PATH` | empty | A host folder for recordings, e.g. `D:/FishTank/recordings`, instead of the `fishtank-recordings` Docker volume. On Linux it must be writable by uid 1000. |
-| `RECORDING_MIN_FREE_GB` | `10` | Refuse to start a recording when the recordings disk has less free space. |
+| `RECORDING_QUOTA_GB` | `0` | Optional soft quota in GiB. Zero disables it. Counts raw and ready files. Stops live recordings on the next watchdog check and blocks new recordings and clips at the limit. Concurrent writes and finalization can temporarily exceed it. |
+| `RECORDING_PRUNE_OLDEST` | `false` | With a quota, opt in to **permanent early deletion** of the oldest finished recordings and clips at startup and hourly until saved files alone are below the limit. A single oversized recording can be deleted. |
+| `RECORDING_MIN_FREE_GB` | `10` | Below this reserve, refuse new recordings and clips, and stop active recordings at the next watchdog check (normally every 5 seconds). Leave room for finalizing files. |
 | `RECORDING_CLIP_SECONDS` | `60` | Length of a clip ("Clip the last minute"). |
 | `RECORDING_TANK_URL` | `http://10.88.2.2:3001` | Where a Tank's browser opens recordings shared to it ("Watch together"). Change it only with the Docker subnets. |
 
 Only Tanks opened after recording is turned on can be recorded, because the recording settings
 are fixed when a Tank starts. Encoder settings apply to Tanks opened after the change.
 
-**Clips.** While a Tank is being recorded, anyone in it with an account (not guests) can press
+**Clips.** While a Tank is being recorded, an account in it with replay access can press
 **✂ Clip the last minute**. The last 60 seconds are saved as their own short recording, marked
-**CLIP**. It's listed under Recordings, can be played in Tanks, and is wiped after
+**CLIP**. It inherits the recording's audience, is listed under Recordings, and is wiped after
 `RECORDING_KEEP_DAYS` like the rest. A clip is about 20 MB. The recorder cuts it from what it has
 already saved, without re-encoding, so it costs no extra CPU. Clipping only works while
 recording, so it can't reach back to before Record was pressed.
 
-**Watch together.** Every finished recording can be played inside any open Tank, so everyone there
+**Watch together.** Any unrestricted finished recording can be played inside any open Tank, so everyone there
 watches it on the Tank's screen, guests included, with the usual control. In the Tank's browser,
 **Recordings** on the bookmarks bar lists them all. Tanks opened before recording was turned on
 have no bookmark, so type `http://10.88.2.2:3001` in their address bar. Accounts can also press
@@ -374,7 +485,7 @@ in a Tank outlives it.
   voice chat in other apps.
 - Everyone in a Tank sees a red **REC** badge while it's recorded, with a message naming the
   admin who started it. People opening an invite link are warned before they join.
-- Every account (not guests) can watch every recording until it's wiped. Anyone who watches can
+- Only accounts in the selected audience have personal replay access. Anyone who watches can
   save their own copy, as with any web video, so a wipe only deletes the server's copy.
 - Tell the people you invite that you have recording turned on.
 
@@ -434,6 +545,10 @@ With `BACKUP_DIR` set, the app writes `./backups/fishtank-<timestamp>.sqlite` on
 keeps the newest `BACKUP_KEEP`. Backups contain **password hashes, TOTP secrets and the app's
 signing keys**. Keep them private and copy them off the machine regularly.
 
+Before rotating older backups, FishTank restores each new snapshot to a temporary copy
+and checks SQLite integrity, foreign keys, and access to the users table. Allow space for
+two extra database copies during backup. Failed checks are logged and leave older backups intact.
+
 To restore one:
 
 ```sh
@@ -455,6 +570,29 @@ The **Admin** page (`/admin`) shows live Tanks with CPU and memory use (close an
 all accounts with online, 2FA and last-seen status (disabling an account signs it out, drains
 its Tanks and removes it from others' Tanks), every sign-up code, live guests, and an invite
 log.
+
+Before an upgrade, choose **Start maintenance**. This pauses Tank creation for everyone,
+including admins. Existing Tanks remain accessible and invitations still work. Wait for
+the live Tank count to reach zero and recordings to finish processing before restarting
+services. Maintenance persists in SQLite until an admin chooses **End maintenance**.
+
+The admin-only **Activity log** shows the latest 100 of 1,000 stored events, including
+account changes, admin sign-up code actions, host transfers, Tank closures, recording
+actions and maintenance changes. At startup the server compares Tank limits,
+screen settings, recording enablement, retention and disk limits against the previous
+startup. The log stores usernames and object IDs without sign-up codes or stream keys.
+
+**Resource history** collects one sample per minute even when the dashboard is closed.
+It keeps seven days of aggregate Tank CPU, memory and combined incoming and outgoing
+network traffic, plus the size of finished recordings and clips. These measurements
+exclude the rest of the Docker host. The last hour, day and week use one-, ten- and
+sixty-minute averages respectively. Peak refers to the highest displayed average.
+Tap a chart or move the slider to inspect an interval. Missing samples appear as gaps,
+including network readings before two comparable counter samples are available.
+
+On phones, open **Menu** for recordings, account settings, admin tools and sign-out.
+Use **Hide room panel** to collapse the controls beneath a Tank. Touch devices show
+friend actions next to eligible members in the room.
 
 ---
 
@@ -510,12 +648,24 @@ a dev server needs Docker access (unset `DOCKER_HOST` uses the local socket or p
 proxy setup above.
 
 ```sh
-npm test                          # server tests (node:test)
+npm test                          # server and Docker gate tests
+npx playwright install chromium    # once for browser tests
+npm run build && npm run test:browser  # isolated app on port 39723, simulated Tank and recorder
+docker build -t fishtank-app:local .   # prepare the runtime image before container checks
+npm run test:containers                # real Neko, MediaMTX, FFprobe and FFmpeg
 node --test docker-gate/policy.test.mjs   # Docker gate policy tests
 npm run typecheck                 # server + web
 npm run build                     # production web bundle
 npm audit                         # check the locked dependencies
 ```
+
+The container test needs Docker with Linux containers and an available `10.247.82.0/24`
+subnet. It creates a private network and disposable recording volume, publishes no ports,
+and runs the current server source against an in-memory database. It attaches to a
+prestarted Neko instance, checks the diagnostics script and host permissions, saves a
+clip, interrupts the stream, verifies recovery, and checks playback and disk reserve
+handling. It cleans up the test containers, network and volume on normal exit or test
+failure. Run one copy at a time. The regular GitHub Actions job omits this Docker test.
 
 The server runs TypeScript directly through Node's type stripping, so it has no build step.
 The web UI is React + Vite.
