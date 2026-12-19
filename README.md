@@ -62,6 +62,7 @@ container is deleted with everything in it: cookies, logins and history.
 | **fishtank-app** | Node 24 + TypeScript (Fastify) API, the React web UI, live WebSocket notifications, and the orchestrator that starts, watches and reaps Tanks. Data lives in SQLite (`node:sqlite`) on the `fishtank-data` volume. |
 | **fishtank-docker-gate** | The app's only route to Docker. A small proxy (`docker-gate/policy.mjs`) that only creates containers matching a strict Tank template and only touches containers labelled as Tanks. Exec, volumes, networks, builds and other containers are refused. |
 | **fishtank-egress** | Runs in the host network namespace and adds `DOCKER-USER` iptables rules so Tanks reach the internet and DNS, but not private addresses (LAN, router, Docker host, other containers) except an explicit allowlist. |
+| **fishtank-recorder** (optional) | MediaMTX receives RTMP streams from Tanks. FFmpeg prepares seekable MP4 files for playback through the app. Enable the [recording profile](#recording-optional) to use it. |
 | **tank-\<id\>** | A [Neko](https://github.com/m1k1o/neko) browser container per room, created on demand. Not in the compose file. |
 | **Caddy** (yours) | TLS termination and routing. Serves the app on one hostname and the Tanks on a second hostname, checking every Tank request with the app (`forward_auth`) first. |
 
@@ -409,10 +410,20 @@ Tank are removed, and open Tanks with no container are marked closed.
 
 ### Updating
 
+Finish active recordings before updating. Compose may restart the app or recorder.
+Keep your existing `.env` settings so Compose uses the same profiles and storage paths.
+
 ```sh
-git pull
+git pull --ff-only
+docker compose config -q
 docker compose up -d --build
+docker compose ps
 ```
+
+Check that the app becomes healthy and that the Docker gate and egress services are running.
+If recording is enabled, check the recorder too. After changing the MediaMTX image, verify
+that only RTMP (1935) and playback (9996) are enabled, then record a short Tank session
+and try seeking in the saved video.
 
 Database migrations run automatically on startup. The Neko image is re-pulled on startup and
 daily, so new Tanks get Firefox security updates.
@@ -488,7 +499,7 @@ to personal accounts you wouldn't share with the room. Control is locked to the 
 ## Development
 
 ```sh
-npm install
+npm ci
 cp .env.example .env              # dev server reads ../../.env if present
 npm run dev:server                # API on http://127.0.0.1:3000 (node --watch)
 npm run dev:web                   # Vite on http://localhost:5173, proxies /api
@@ -502,6 +513,8 @@ proxy setup above.
 npm test                          # server tests (node:test)
 node --test docker-gate/policy.test.mjs   # Docker gate policy tests
 npm run typecheck                 # server + web
+npm run build                     # production web bundle
+npm audit                         # check the locked dependencies
 ```
 
 The server runs TypeScript directly through Node's type stripping, so it has no build step.

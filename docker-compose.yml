@@ -88,7 +88,7 @@ services:
   # serves nothing; playback goes through the app. The egress firewall limits it to answering
   # Tanks and calling the app.
   recorder:
-    image: bluenviron/mediamtx:1.21.3-ffmpeg   # pinned: new versions add servers that default to on
+    image: bluenviron/mediamtx:1.22.1-ffmpeg   # pinned: new versions add servers that default to on
     container_name: fishtank-recorder
     profiles: ["recording"]
     restart: unless-stopped
