@@ -39,7 +39,7 @@ try {
     '-e', 'NEKO_SERVER_PATH_PREFIX=/' + id, '-e', 'NEKO_SESSION_API_TOKEN=' + token,
     '-e', 'NEKO_MEMBER_PROVIDER=file', '-e', 'NEKO_MEMBER_FILE_PATH=/tmp/neko-members.json',
     '-e', 'NEKO_MEMBER_FILE_HASH=true', '-e', 'NEKO_SESSION_COOKIE_ENABLED=true',
-    '-e', 'NEKO_DESKTOP_SCREEN=1280x720@30', '-e', 'NEKO_MAX_FPS=30',
+    '-e', 'FT_ADAPTIVE=1', '-e', 'NEKO_DESKTOP_SCREEN=1280x720@30', '-e', 'NEKO_MAX_FPS=30',
     '-e', 'NEKO_WEBRTC_UDPMUX=59000', '-e', 'NEKO_WEBRTC_NAT1TO1=10.247.82.130',
     '-e', 'NEKO_CAPTURE_BROADCAST_PIPELINE=' + pipeline(),
     ...(gpu && !probeFallback ? ['--gpus', '1'] : []),

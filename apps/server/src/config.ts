@@ -36,6 +36,7 @@ export interface TankConfig {
   origin: string;
   image: string;
   nvenc?: boolean;
+  adaptive?: boolean;
   /** Docker network Tank containers join (Caddy and the app are on it too). */
   network: string;
   /** Hostname/IP viewers use to reach the WebRTC UDP ports (Neko NAT1TO1). */
@@ -124,6 +125,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupKeep: Number(env.BACKUP_KEEP ?? 14),
     tanks: {
       nvenc,
+      adaptive: env.TANK_IMAGE === 'localhost/fishtank-viewer:dev' && env.TANK_ADAPTIVE !== 'false',
       origin: (env.TANK_ORIGIN ?? 'http://localhost:8081').replace(/\/$/, ''),
       image: env.TANK_IMAGE ?? 'ghcr.io/m1k1o/neko/firefox:3',
       network: env.TANK_NETWORK ?? 'fishtank-tanks',

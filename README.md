@@ -382,6 +382,39 @@ Schedules and queued deliveries survive server restarts. Temporary webhook failu
 retry up to four times. A delivery can appear twice if Discord accepted the post but
 the confirmation was lost. FishTank does not need a bot or a public Discord callback.
 
+### Adaptive live video
+
+The rebuilt local viewer enables automatic quality for each WebRTC viewer on both
+CPU and NVIDIA. Build and select the local image using the viewer diagnostics
+instructions below. Rebuild the app too. Changes take effect for new Tanks.
+Set `TANK_ADAPTIVE=false` in `.env` and recreate the app to use fixed quality.
+The stock Firefox image keeps its existing settings.
+
+| Live level | Resolution | Frame rate | Target video bitrate |
+| --- | --- | --- | --- |
+| High (initial) | Tank screen | Tank rate | 4 Mbps |
+| Medium | Up to 540p | Up to 30 fps | 1.8 Mbps |
+| Low | Up to 360p | Up to 15 fps | 650 kbps |
+
+Neko uses WebRTC feedback to lower quality on constrained connections and raise
+it after recovery. Each viewer keeps the same shared desktop. Open **Connection**
+to see the received resolution and bitrate. Audio and recordings use separate
+pipelines. A Tank can use up to three live encoders plus one recording encoder,
+so simultaneous quality levels can increase CPU or GPU usage.
+
+The viewer build checks the bundled client's video request before enabling auto
+selection. If Neko changes that request, review `viewer/auto.py` before updating.
+`npm run test:containers` checks the negotiated offer, selection in both directions
+and recording recovery. It sends explicit selection requests to test ordering.
+
+For automatic switching, run `npm run test:adaptive` with Docker GPU access,
+Edge (or set `BROWSER_CHANNEL`), and localhost UDP port 59484 available.
+It starts a temporary viewer, signs in two independent browser contexts, and
+limits one viewer to 1.25 Mbps using a local UDP relay. It checks decoded frame
+counts and resolution during initial playback, congestion and recovery. The
+unrestricted viewer should stay at 720p throughout. A sudden bandwidth drop
+can briefly freeze playback while the estimator reacts and a keyframe arrives.
+
 ### NVIDIA hardware encoding (optional)
 
 CPU encoding is the default. On a Docker host with NVIDIA GPU access and H.264
@@ -394,7 +427,7 @@ TANK_ENCODER=nvenc
 ```
 
 Each new Tank requests one GPU, exposing the NVIDIA driver to the browser container.
-Live video uses H.264 at 4 Mbps. Recording uses a separate H.264 session with
+Live video starts at 4 Mbps using H.264. Recording uses a separate H.264 session with
 `RECORDING_VIDEO_KBPS`. The x264 preset only applies on CPU. Audio stays on CPU.
 See [Neko capture configuration](https://neko.m1k1o.net/docs/v3/configuration/capture)
 for pipeline details. Rebuild the local viewer regularly for browser security fixes.

@@ -24,7 +24,7 @@ These are candidates for discussion. Check a box once the proposal has been revi
 
 ### Longer-term ideas
 
-- [ ] **Adapt streaming quality.** Explore adjusting quality for individual viewers on slower connections.
+- [x] **Adapt streaming quality.** Per-viewer WebRTC estimation and three H.264 levels. Verified independent playback and recovery with two browsers under throttling.
 - [x] **Improve mobile and tablet usability.** Added compact navigation, touch-friendly friend actions and room controls. Tested phone and tablet widths with touch emulation.
 - [x] **Show historical resource usage.** Added admin graphs for CPU, memory, network traffic and saved media. One-minute samples are kept for seven days.
 - [x] **Schedule watch parties.** Added individual and weekly dates, friend invitations, optional automatic opening and reminders.

@@ -6,6 +6,7 @@
     "apps/*"
   ],
   "scripts": {
+    "test:adaptive": "node e2e/adaptive.mjs",
     "test:containers": "node e2e/containers.mjs",
     "test:browser": "playwright test e2e/browser.spec.ts --workers=1",
     "dev:server": "npm run dev -w apps/server",

@@ -8,6 +8,9 @@ const env = { TANK_ENCODER: 'nvenc', TANK_IMAGE: 'localhost/fishtank-viewer:dev'
 test('GPU encoding requires the probe image and preserves CPU defaults', () => {
   assert.equal(loadConfig({}).tanks.nvenc, false);
   assert.throws(() => loadConfig({ TANK_ENCODER: 'nvenc' }), /TANK_IMAGE/);
+  assert.equal(loadConfig({}).tanks.adaptive, false);
+  assert.equal(loadConfig(env).tanks.adaptive, true);
+  assert.equal(loadConfig({ ...env, TANK_ADAPTIVE: 'false' }).tanks.adaptive, false);
   const pipeline = loadConfig(env).tanks.broadcastPipeline!;
   assert.match(pipeline(), /x264enc/);
   assert.match(pipeline('1920x1080@60', true), /nvh264enc .*bitrate=2500 gop-size=120/);
@@ -22,6 +25,7 @@ for (const failure of ['create', 'start']) {
       docker: {
         async createContainer(body: { HostConfig: { DeviceRequests?: unknown }; Env: string[] }) {
           const gpu = !!body.HostConfig.DeviceRequests;
+          assert.ok(body.Env.includes('FT_ADAPTIVE=1'));
           events.push(gpu ? 'gpu' : 'cpu');
           assert.equal(body.Env.some(v => v.startsWith('FT_NVENC_BROADCAST=')), gpu);
           assert.ok(body.Env.some(v => v.startsWith('NEKO_CAPTURE_BROADCAST_PIPELINE=') && v.includes('x264enc')));

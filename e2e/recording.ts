@@ -1,3 +1,4 @@
+import WebSocket from 'ws';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -45,6 +46,50 @@ try {
   const script = await fetch('http://tank-' + id + ':8080/' + id + '/connection.js');
   assert.match(await script.text(), /getStats/);
   for (const uid of [host, member]) assert.ok(await app.tanks.nekoSession(id, uid));
+  const session = await app.tanks.nekoSession(id, host);
+  assert.ok(session && 'cookie' in session);
+  const socket = new WebSocket(`ws://tank-${id}:8080/${id}/api/ws`, {
+    headers: { Cookie: 'NEKO_SESSION=' + session.cookie },
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('No adaptive offer')), 12000);
+      const steps = ['medium', 'low', 'medium', 'high'];
+      let switching = false;
+      socket.on('close', () => {
+        clearTimeout(timeout);
+        reject(new Error('Closed before quality changes completed'));
+      });
+      socket.on('error', reject);
+      function select(id: string) {
+        const type = steps.length > 2 ? 'lower' : 'higher';
+        socket.send(JSON.stringify({ event: 'signal/video', payload: { selector: { id, type } } }));
+      }
+      socket.on('message', data => {
+        const { event, payload } = JSON.parse(data.toString());
+        if (event === 'system/init') {
+          assert.deepEqual(payload.webrtc.videos, ['high', 'medium', 'low']);
+          socket.send(JSON.stringify({ event: 'signal/request', payload: { video: { auto: true }, audio: {} } }));
+        }
+        if (event === 'signal/provide') {
+          assert.equal(payload.video.auto, true);
+          assert.match(payload.sdp, /H264/i);
+          assert.equal(payload.video.id, 'high');
+          switching = true;
+          select('high');
+        } else if (switching && event === 'signal/video' && payload.id === steps[0]) {
+          assert.equal(payload.auto, true);
+          steps.shift();
+          if (steps.length) select(payload.id);
+          else {
+            clearTimeout(timeout);
+            resolve();
+          }
+        }
+      });
+    });
+    console.log('Neko offered adaptive H.264 and switched high -> medium -> low -> medium -> high.');
+  } finally { socket.close(); }
   const started = await app.inject({ method: 'POST', url, headers, payload: { audience: 'participants' } });
   assert.equal(started.statusCode, 201, started.body);
   const rid = started.json().recording.id;

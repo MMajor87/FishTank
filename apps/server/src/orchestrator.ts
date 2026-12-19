@@ -174,6 +174,7 @@ export class DockerOrchestrator implements Orchestrator {
       Image: c.image,
       Labels: { [LABEL_MANAGED]: 'true', [LABEL_TANK]: spec.id },
       Env: [
+        ...(c.adaptive ? ['FT_ADAPTIVE=1'] : []),
         ...(gpu ? ['NVIDIA_DRIVER_CAPABILITIES=compute,video,utility', 'FT_NVENC=1'] : []),
         ...(gpu && c.broadcastPipeline ? [`FT_NVENC_BROADCAST=${c.broadcastPipeline(spec.screen ?? c.screen, true)}`] : []),
         `NEKO_DESKTOP_SCREEN=${spec.screen ?? c.screen}`,
