@@ -1,6 +1,7 @@
 """Configure Neko live video independently of its recording pipeline."""
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -25,8 +26,11 @@ def configure(gpu, adaptive):
         chain = (f"{scale}videoconvert ! video/x-raw,format={fmt},width={w},height={h} ! "
                  f"queue ! {encoder} bitrate={bitrate} ! h264parse config-interval=-1 ! "
                  "video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au")
+        # Probe the native encoder directly. Only the running pipeline may
+        # switch to software internally, so a failed probe cannot look healthy.
+        runtime = chain.replace(encoder, f"ftenc gop={rate*2}") if gpu else chain
         pipelines[name] = ("ximagesrc display-name={display} show-pointer=true use-damage=false ! "
-                           f"video/x-raw,framerate={rate}/1 ! {chain} ! appsink name=appsink")
+                           f"video/x-raw,framerate={rate}/1 ! {runtime} ! appsink name=appsink")
         probe.extend(["videotestsrc", "num-buffers=8", "!",
                       f"video/x-raw,format=BGRx,width={width},height={height},framerate={rate}/1",
                       "!", *chain.split(), "!", "fakesink"])
@@ -37,6 +41,17 @@ def configure(gpu, adaptive):
         probe.extend(["videotestsrc", "num-buffers=8", "!",
                       f"video/x-raw,format=NV12,width={width},height={height},framerate={fps}/1",
                       "!", *chain.split(), "!", "fakesink"])
+        match = re.search(r"bitrate=(\d+)", chain)
+        if not match:
+            raise ValueError("Missing recording bitrate")
+        bitrate = int(match[1])
+        replacement = (f"ftenc recording=true bitrate={bitrate} gop={fps*2} ! "
+                       "h264parse config-interval=-1 ! video/x-h264,profile=high,stream-format=avc,alignment=au")
+        # Hold audio while the replacement encoder primes. Otherwise flvmux
+        # can clamp late video frames to a single timestamp after a timeout.
+        record = record.replace(chain, replacement).replace(
+            "flvmux name=mux", "flvmux name=mux latency=1200000000").replace(
+            "queue ! voaacenc", "queue max-size-time=2000000000 ! voaacenc")
     # Exercise all possible simultaneous sessions before publishing any settings.
     subprocess.run(probe, check=True, timeout=8)
     env["NEKO_CAPTURE_VIDEO_CODEC"] = "h264"

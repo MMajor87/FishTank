@@ -1,3 +1,4 @@
+import { gpuCapacity, gpuSlots, queryGpu } from './gpu.ts';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import Docker from 'dockerode';
@@ -31,6 +32,7 @@ export interface NekoMember {
 }
 
 export interface TankSpec {
+  expiresAt?: number;
   startUrl?: string;
   screen?: string;
   apiToken: string;
@@ -55,6 +57,7 @@ export interface ManagedContainer {
 
 /** Everything FishTank needs from Docker. Swapped for a fake in tests. */
 export interface Orchestrator {
+  gpuStatus?(): Promise<ReturnType<typeof gpuCapacity>>;
   ensureImage(): Promise<void>;
   /** Pulls the latest Tank image (security updates for the browser). New Tanks use it. */
   pullImage(): Promise<void>;
@@ -117,6 +120,7 @@ const ADMIN_PW = 'NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD';
 const API_TOKEN = 'NEKO_SESSION_API_TOKEN';
 const BROADCAST_PIPELINE = 'NEKO_CAPTURE_BROADCAST_PIPELINE';
 const NEKO_MEMBERS_FILE = '/tmp/neko-members.json';
+const GPU_SLOTS = 'fishtank.gpu-sessions';
 const TANK_CAP_DROP = ['NET_RAW', 'MKNOD', 'AUDIT_WRITE'];
 const FIREFOX_POLICIES = '/usr/lib/firefox/distribution/policies.json';
 const NEKO_PROFILE = 'home/neko/.mozilla/firefox/profile.default';
@@ -154,13 +158,55 @@ export class DockerOrchestrator implements Orchestrator {
     );
   }
 
-  async start(spec: TankSpec): Promise<string> {
-    if (this.cfg.nvenc) {
-      try {
-        return await this.launch(spec, true);
-      } catch (err) {
-        this.warn({ err, tankId: spec.id }, 'GPU launch failed, retrying with CPU encoding');
+  private gpuQueue = Promise.resolve();
+
+  private async reservedSessions() {
+    try {
+      const rows = await this.docker.listContainers({ filters: JSON.stringify({ label: [`${LABEL_MANAGED}=true`] }) });
+      let total = 0;
+      for (const row of rows) {
+        const value = row.Labels[GPU_SLOTS];
+        if (value === undefined) {
+          // Tanks created before reservation labels were added.
+          const info = await this.docker.getContainer(row.Id).inspect();
+          const env = info.Config.Env ?? [];
+          if (env.includes('FT_NVENC=1')) {
+            total += (env.includes('FT_ADAPTIVE=1') ? 3 : 1) + Number(env.some(e => e.startsWith('FT_NVENC_BROADCAST=')));
+          }
+        } else total += Number(value);
       }
+      return total;
+    } catch {
+      return null;
+    }
+  }
+
+  async gpuStatus() {
+    const [reserved, sample] = await Promise.all([
+      this.reservedSessions(), this.cfg.gpuMonitor ? queryGpu() : null,
+    ]);
+    return gpuCapacity(this.cfg, reserved, sample);
+  }
+
+  async start(spec: TankSpec): Promise<string> {
+    if (!this.cfg.nvenc) return this.launch(spec, false);
+    // Serialize admission through Docker start so simultaneous requests see prior reservations.
+    if (!this.cfg.gpuSessions) return this.startGpu(spec);
+    const pending = this.gpuQueue.then(async () => {
+      const status = await this.gpuStatus();
+      if (status.available) return this.startGpu(spec);
+      this.warn({ tankId: spec.id, status }, 'GPU capacity unavailable, using CPU encoding');
+      return this.launch(spec, false);
+    });
+    this.gpuQueue = pending.then(() => {}, () => {});
+    return pending;
+  }
+
+  private async startGpu(spec: TankSpec): Promise<string> {
+    try {
+      return await this.launch(spec, true);
+    } catch (err) {
+      this.warn({ err, tankId: spec.id }, 'GPU launch failed, retrying with CPU encoding');
     }
     return this.launch(spec, false);
   }
@@ -169,10 +215,11 @@ export class DockerOrchestrator implements Orchestrator {
     const c = this.cfg;
     const udp = `${spec.udpPort}/udp`;
     const publicIp = await resolvePublicIp(c.publicHost);
+    const relay = c.turn?.(spec.id, spec.expiresAt ?? Date.now() + c.maxHours * 3600000);
     const container = await this.docker.createContainer({
       name: containerName(spec.id),
       Image: c.image,
-      Labels: { [LABEL_MANAGED]: 'true', [LABEL_TANK]: spec.id },
+      Labels: { [LABEL_MANAGED]: 'true', [LABEL_TANK]: spec.id, [GPU_SLOTS]: String(gpu ? gpuSlots(c) : 0) },
       Env: [
         ...(c.adaptive ? ['FT_ADAPTIVE=1'] : []),
         ...(gpu ? ['NVIDIA_DRIVER_CAPABILITIES=compute,video,utility', 'FT_NVENC=1'] : []),
@@ -191,6 +238,7 @@ export class DockerOrchestrator implements Orchestrator {
         `${API_TOKEN}=${spec.apiToken}`,
         `NEKO_WEBRTC_UDPMUX=${spec.udpPort}`,
         'NEKO_WEBRTC_ICELITE=1',
+        ...(relay ? [`NEKO_WEBRTC_ICESERVERS_FRONTEND=${JSON.stringify([relay])}`] : []),
         `NEKO_WEBRTC_NAT1TO1=${publicIp}`,
         `NEKO_SERVER_PATH_PREFIX=${tankPathPrefix(spec.id)}`,
         'NEKO_SERVER_PROXY=true',

@@ -9,6 +9,7 @@ services:
     env_file: .env
     environment:
       DOCKER_HOST: http://fishtank-docker-gate:2375
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
       TZ: ${TZ:-UTC}   # local time in logs and backup filenames (set TZ in .env)
       # Recording: the Tank-side playback server listens only on the Tank network (docs/RECORDING.md).
       RECORDING_TANK_HOST: 10.88.2.2
@@ -44,6 +45,24 @@ services:
   # no host mounts, Tank UDP ports) and start/inspect/stop/remove containers that are Tanks.
   # Exec, other containers, volumes, networks, builds, etc. are refused.
   # Reachable only on the internal network (no internet, no Tanks, no Caddy).
+  gpu-monitor:
+    profiles: [gpu]
+    image: fishtank-app:local
+    pull_policy: never
+    command: ["node", "apps/server/src/gpu-monitor.ts"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    networks: [internal]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    gpus:
+      - driver: nvidia
+        count: 1
+
   docker-gate:
     build: ./docker-gate
     image: fishtank-docker-gate:local

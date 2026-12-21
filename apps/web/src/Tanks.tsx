@@ -1,3 +1,4 @@
+import { ConnectionCheck } from './ConnectionCheck.tsx';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError, type FriendTank, type TankInvite, type TankListItem } from './api.ts';
 import { Avatar } from './Avatar.tsx';
@@ -81,6 +82,7 @@ export function TanksCard({ userId }: { userId: string }) {
   return (
     <section className="card">
       <h2>Your Tanks</h2>
+      <ConnectionCheck />
       {maintenance && <p role="status">Maintenance is in progress. New Tanks are paused. You can still join open Tanks.</p>}
 
       {invites.length > 0 && (

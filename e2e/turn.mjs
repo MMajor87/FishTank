@@ -1,0 +1,76 @@
+import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import { turnProvider } from '../apps/server/src/turn.ts';
+
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+const net = 'ft-turn-' + randomUUID();
+const secret = randomUUID();
+const pass = randomUUID();
+const image = docker('build', '-q', 'viewer');
+const cleanup = [];
+let browser;
+function start(...args) {
+  const id = docker('run', '--rm', '-d', '--network', net, ...args);
+  cleanup.unshift(['rm', '-f', id]);
+  return id;
+}
+try {
+  docker('network', 'create', '--subnet', '10.247.83.0/24', net);
+  cleanup.push(['network', 'rm', net]);
+  const relay = start('--ip', '10.247.83.2', '-p', '127.0.0.1::3478/tcp',
+    'coturn/coturn@sha256:71c3c990283385567f11794ee692e3a47b66fd9b0bb39e42afbe776e331dd888',
+    '-n', '--no-cli', '--no-tls', '--no-dtls', '--no-udp', '--realm=test.invalid',
+    '--use-auth-secret', '--static-auth-secret=' + secret, '--listening-ip=10.247.83.2',
+    '--relay-ip=10.247.83.2', '--denied-peer-ip=0.0.0.0-255.255.255.255', '--allowed-peer-ip=10.247.83.3');
+  const server = turnProvider({
+    TANK_TURN_URLS: 'turn:' + docker('port', relay, '3478/tcp') + '?transport=tcp',
+    TANK_TURN_SECRET: secret,
+  })(randomUUID(), Date.now() + 120000);
+  // No published Tank UDP port. Only coturn can reach the ICE candidate.
+  const cid = start('--ip', '10.247.83.3', '-p', '127.0.0.1::8080',
+    '-e', 'NEKO_SESSION_COOKIE_ENABLED=true', '-e', 'NEKO_MEMBER_MULTIUSER_USER_PASSWORD=' + pass,
+    '-e', 'NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD=' + randomUUID(),
+    '-e', 'NEKO_WEBRTC_NAT1TO1=10.247.83.3', '-e', 'NEKO_WEBRTC_UDPMUX=59484',
+    '-e', 'NEKO_WEBRTC_ICELITE=1', '-e', 'NEKO_WEBRTC_ICESERVERS_FRONTEND=' + JSON.stringify([server]),
+    '-e', 'NEKO_DESKTOP_SCREEN=1280x720@30', '-e', 'NEKO_MAX_FPS=30', '-e', 'FT_ADAPTIVE=1', image);
+  const url = 'http://' + docker('port', cid, '8080/tcp');
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge',
+    args: ['--autoplay-policy=no-user-gesture-required'] });
+  const page = await browser.newPage();
+  for (let i = 0; i < 40; i++) {
+    if (await fetch(url + '/health').then(r => r.ok).catch(() => false)) break;
+    await sleep(1000);
+  }
+  const login = await page.request.post(url + '/api/login', { data: { username: 'tester', password: pass } });
+  assert.ok(login.ok());
+  await page.addInitScript(() => {
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(config) {
+        super({ ...config, iceTransportPolicy: 'relay' });
+        window.pc = this;
+      }
+    };
+  });
+  await page.goto(url);
+  await page.waitForFunction(async () => {
+    if (!window.pc) return false;
+    const stats = await window.pc.getStats();
+    const rows = [...stats.values()];
+    const transport = rows.find(r => r.type === 'transport' && r.selectedCandidatePairId);
+    const pair = stats.get(transport?.selectedCandidatePairId);
+    const candidate = stats.get(pair?.localCandidateId);
+    return candidate?.candidateType === 'relay' && candidate.relayProtocol === 'tcp' &&
+      rows.some(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.framesDecoded > 20);
+  }, null, { timeout: 35000 });
+  await page.getByText('Connection', { exact: true }).first().click();
+  await page.getByText(/Route\s+TURN \(TCP\)/).first().waitFor({ timeout: 8000 });
+  console.log('Browser decoded video over an authenticated TCP TURN relay.');
+} finally {
+  await browser?.close();
+  for (const args of cleanup) {
+    try { docker(...args); } catch { process.exitCode = 1; }
+  }
+}

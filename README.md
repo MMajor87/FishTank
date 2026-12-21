@@ -382,6 +382,62 @@ Schedules and queued deliveries survive server restarts. Temporary webhook failu
 retry up to four times. A delivery can appear twice if Discord accepted the post but
 the confirmation was lost. FishTank does not need a bot or a public Discord callback.
 
+### Optional TURN relay
+
+FishTank can supply browsers with an external [coturn](https://github.com/coturn/coturn/wiki/turnserver)
+relay using TURN REST authentication. Direct ICE candidates remain available.
+Leave both settings unset for direct-only operation. To enable relay candidates,
+configure your relay for shared-secret authentication, then set both values in
+the app's private `.env` file. Replace the example host and secret.
+
+```dotenv
+TANK_TURN_URLS=turn:relay.example.com:3478?transport=udp,turns:relay.example.com:443?transport=tcp
+TANK_TURN_SECRET=replace-with-your-relay-shared-secret
+```
+
+Use a relay with a valid TLS certificate for `turns:`. The example assumes a
+dedicated TLS listener on port 443. The relay must reach the Tank's advertised
+address and UDP port. Keep existing Tank UDP forwarding. Restrict the relay's
+permitted peers to the Tank host where possible and set usage limits. Relay
+traffic uses the relay's bandwidth. Keep clocks synchronized.
+
+Run `docker compose up -d --build app` after configuration. New Tanks get a
+temporary username and password through [Neko's frontend ICE settings](https://neko.m1k1o.net/docs/v3/configuration/webrtc).
+The shared key stays with the app and relay. Viewers can reuse a Tank credential
+until its original scheduled expiry plus one minute, even if they leave early.
+Avoid sharing container logs or inspection output. Rebuild the local viewer to
+see **Route** under **Connection**. The preflight check does not test TURN.
+
+Run `npm run test:turn` with Docker and Edge to exercise authenticated TCP relay
+playback using disposable credentials and a temporary coturn container. This
+test does not require a production relay or validate its TLS certificate.
+
+### Connection preflight
+
+Use **Check connection** under **Your Tanks** or on a guest invitation before
+joining. It checks the app health endpoint, opens a short-lived same-origin
+WebSocket, checks the expected video codec when the browser reports support,
+and sends a test message between two local WebRTC peers. It does not use a guest
+pass, request camera or microphone permissions, or contact an external test server.
+
+The checks time out after six seconds. Follow the suggested fix and choose
+**Check again**, or join anyway. A successful check cannot confirm bandwidth,
+the Tank hostname or the route to a specific Tank's UDP port. Use **Connection**
+inside the viewer to check actual playback.
+
+### Viewer reconnection
+
+Rebuild the app and the local viewer image to enable automatic recovery. If the
+viewer reports a dropped WebRTC connection, FishTank gives Neko 12 seconds to
+recover. If playback stays disconnected, FishTank rechecks access and requests a
+fresh one-time ticket for that viewer. It leaves the Tank and other viewers running.
+A replacement viewer starts with Auto quality. The stock image retains Neko's own
+reconnection behavior.
+
+While offline, the viewer waits for connectivity. After four unsuccessful automatic
+attempts, use **Retry now**. Closing the Tank, leaving the page or losing membership
+stops the retries.
+
 ### Adaptive live video
 
 The rebuilt local viewer enables automatic quality for each WebRTC viewer on both
@@ -389,6 +445,12 @@ CPU and NVIDIA. Build and select the local image using the viewer diagnostics
 instructions below. Rebuild the app too. Changes take effect for new Tanks.
 Set `TANK_ADAPTIVE=false` in `.env` and recreate the app to use fixed quality.
 The stock Firefox image keeps its existing settings.
+
+In an adaptive Tank, open **Connection ? Quality** to choose **Auto**, **High**,
+**Medium** or **Low**. Auto shows the current level and adjusts to your connection.
+A fixed selection applies only to your viewer and lasts until you change it or
+reload the page. Choose Auto again to resume adaptation. Fixed-quality Tanks
+hide this menu.
 
 | Live level | Resolution | Frame rate | Target video bitrate |
 | --- | --- | --- | --- |
@@ -435,8 +497,24 @@ for pipeline details. Rebuild the local viewer regularly for browser security fi
 If Docker rejects the GPU launch, the app logs a warning and retries on CPU.
 The viewer also tests encoding at the requested resolution before starting Neko.
 Check `docker exec tank-<id> grep FishTank /var/log/neko/neko.log` for probe results.
-The probe reserves no sessions. Other Tanks can exhaust capacity after startup,
-and an active stream cannot switch encoders automatically. Set `TANK_ENCODER=cpu`
+The probe reserves no sessions. Other Tanks can exhaust capacity after startup.
+
+If NVENC reports an error or stops returning frames, the local viewer's
+`ftenc` GStreamer plugin retries the pending video frames on x264. It keeps the
+same Tank, browser, WebRTC peer and recording pipeline. The switch can briefly
+pause video. The encoder retains up to six pending frames and waits up to 750 ms
+at that limit. The recording muxer allows 1.2 seconds of extra buffering to
+keep audio and video aligned. Healthy active streams continue unchanged. New
+streams in that Neko process use CPU after the first failure. Docker session
+reservations remain until the Tank closes.
+
+Run `npm run test:failover` with Docker GPU access and Edge. It builds a temporary
+test viewer that injects a live encoding error and stalls the recording encoder.
+It checks that the browser continues decoding on its original peer and that saved
+files decode with increasing timestamps. A full driver or process crash, or an
+overloaded CPU, can still interrupt playback.
+
+Set `TANK_ENCODER=cpu`
 and recreate the app and gate to revert for new Tanks.
 
 To verify in isolation from PowerShell, run
@@ -444,6 +522,30 @@ To verify in isolation from PowerShell, run
 Use `$env:TEST_NVENC_FALLBACK='1'; npm.cmd run test:containers` to test the
 same viewer without GPU access. These checks exercise recording and validate the
 startup selection. Check live playback separately with a browser.
+
+### GPU monitoring and session budget
+
+For NVIDIA hosts, add `COMPOSE_PROFILES=gpu` to `.env` and run
+`docker compose build app` followed by `docker compose up -d app gpu-monitor`.
+The optional monitor runs the app image with NVIDIA utility access on the internal
+network. It has no published port, Docker socket or app credentials. The admin
+page shows GPU and encoder load, VRAM and the driver-reported active session count.
+Windows drivers may undercount sessions. A zero count with positive encoder load
+appears as unavailable. If the monitor stops, reservations still work.
+
+Set `TANK_GPU_SESSIONS` in `.env` and recreate the app to cap NVENC assignments.
+The default of 0 leaves the existing startup probe in charge. Choose a budget
+that leaves room for other applications. For example, 8 allows two adaptive,
+recording-capable Tanks with four sessions each. Fixed quality needs one live
+session and adaptive quality needs three. Recording support adds one per Tank.
+The app compares the larger of reserved and reported sessions with the budget
+before launching. It uses CPU if the next Tank would exceed the limit or the
+reservation list is unavailable. Existing Tanks are unaffected.
+
+Reservations are estimates for the lifetime of running GPU containers, including
+idle streams and containers that fell back to CPU internally. Docker labels persist
+across app restarts. This is a single-host, single-app budget, not a hardware lock.
+External applications can still consume sessions after the startup check.
 
 ### Viewer diagnostics (optional)
 
@@ -726,7 +828,7 @@ networks, change them (see [step 5](#5-start-the-stack)).
   would return the LAN IP. Check with
   `docker exec fishtank-app node -e "require('dns').lookup('example.com',(e,a)=>console.log(a))"`.
 - If LAN viewers can't connect but remote ones can, your router may not support hairpin NAT.
-- Strict NAT or firewalled viewers may need a TURN server, which isn't included yet.
+- For restrictive networks, configure an [optional TURN relay](#optional-turn-relay).
 
 **Tank page shows 401 or 404**: the Tank site only answers `/<uuid>/` paths with a valid pass.
 Open Tanks from the app instead of copying the Tank URL. If every Tank 404s, check that Caddy

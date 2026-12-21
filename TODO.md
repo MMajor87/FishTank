@@ -2,7 +2,45 @@
 
 ## Proposals for review
 
-These are candidates for discussion. Check a box once the proposal has been reviewed and record the decision beside it. The order below is a suggested starting point.
+Delete any ideas that don't fit FishTank. The numbers in parentheses show the suggested top ten priorities. Related items share a number. All priorities are open for review.
+
+### Streaming and performance
+
+- [x] **GPU monitoring (1).** Show GPU utilization, video memory use and active encoder sessions in the admin dashboard.
+- [x] **GPU capacity management (1).** Use CPU encoding for new Tanks when the GPU lacks capacity for live streams and recordings.
+- [x] **Manual quality selection (2).** Let each viewer choose Auto, High, Medium or Low without affecting anyone else.
+- [x] **Viewer reconnection (4).** Automatically resume playback after a temporary connection loss.
+- [x] **Connection preflight.** Check connectivity before joining a Tank and suggest fixes for common failures.
+- [x] **TURN server support.** Relay WebRTC traffic when restrictive networks block direct connections.
+- [x] **Mid-stream encoder failover.** Switch to CPU encoding after a GPU failure without restarting the Tank.
+
+### Watch party experience
+
+- [ ] **Co-host permissions (6).** Let trusted members help manage a Tank while the owner retains ownership.
+- [ ] **Picture-in-picture (9).** Keep video visible while using other applications.
+- [ ] **Theater mode (9).** Maximize the viewing area with collapsible controls.
+- [ ] **In-app polls.** Vote on movies, episodes or activities.
+- [ ] **Ready check.** Let the host see who is ready before starting playback.
+
+### Scheduling and social features
+
+- [ ] **Discord bot integration (10, later).** Keep webhook-only setup available. Explore account linking, interactive RSVPs, opt-in direct reminders, native Discord scheduled events and slash commands for scheduling or opening Tanks. Enforce FishTank permissions for each command and avoid duplicate webhook notifications.
+- [ ] **Friend groups.** Save groups for recurring invitations.
+
+### Recordings
+
+- [ ] **Recording thumbnails (8).** Show visual previews in the recording library.
+- [ ] **Resume playback (8).** Remember each viewer's last playback position.
+- [ ] **Timeline markers.** Bookmark moments during playback.
+- [ ] **Clip editor.** Trim saved recordings directly in FishTank.
+- [ ] **Folders and tags.** Organize recordings and clips.
+
+### Administration and reliability
+
+- [ ] **Live streaming dashboard.** Show current viewer quality, bitrate and connection health.
+- [ ] **Graceful updates.** Wait for active Tanks to finish before restarting services.
+
+## Previously reviewed proposals
 
 ### Suggested first reviews
 
@@ -29,7 +67,6 @@ These are candidates for discussion. Check a box once the proposal has been revi
 - [x] **Show historical resource usage.** Added admin graphs for CPU, memory, network traffic and saved media. One-minute samples are kept for seven days.
 - [x] **Schedule watch parties.** Added individual and weekly dates, friend invitations, optional automatic opening and reminders.
 - [x] **Discord webhooks.** Announcements, reminders, live invites, cancellation and rescheduling. Test delivery against a real channel after configuration.
-- [ ] **Discord bot integration (later).** Keep webhook-only setup available. Explore account linking, interactive RSVPs, opt-in direct reminders, native Discord scheduled events and slash commands for scheduling or opening Tanks. Enforce FishTank permissions for each command and avoid duplicate webhook notifications.
 - [x] **Support optional hardware encoding.** NVIDIA NVENC for live video and recordings with CPU fallback at startup.
 
 ## Completed maintenance

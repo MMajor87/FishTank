@@ -70,30 +70,51 @@ test('host schedules, updates and cancels a Discord party, then sends a member-o
   }
 });
 
+test('fixed video offers hide the manual quality selector', async ({ page }) => {
+  await page.addInitScript({ path: 'viewer/connection.js' });
+  await page.goto('data:text/html,<main></main>');
+  await page.getByText('Connection', { exact: true }).click();
+  await page.evaluate(() => {
+    const transport = new EventTarget();
+    (window as any).ftQuality.bind({
+      on(event: string, fn: (payload: unknown) => void) {
+        transport.addEventListener(event, e => fn((e as CustomEvent).detail));
+        return () => {};
+      },
+    });
+    transport.dispatchEvent(new CustomEvent('signal/provide', { detail: { video: { id: 'main', auto: false } } }));
+  });
+  await expect(page.locator('select')).toHaveCount(1);
+  await expect(page.locator('select')).toBeHidden();
+});
+
+async function loopback() {
+  const canvas = document.querySelector('canvas')!;
+  const ctx = canvas.getContext('2d')!;
+  setInterval(() => ctx.fillRect(Math.random() * 300, 0, 5, 5), 100);
+  const tx = new RTCPeerConnection();
+  const rx = new RTCPeerConnection();
+  Object.assign(window, { receiver: rx });
+  tx.onicecandidate = e => e.candidate && rx.addIceCandidate(e.candidate);
+  rx.onicecandidate = e => e.candidate && tx.addIceCandidate(e.candidate);
+  tx.addTrack(canvas.captureStream(10).getVideoTracks()[0]);
+  await tx.setLocalDescription(await tx.createOffer());
+  await rx.setRemoteDescription(tx.localDescription!);
+  await rx.setLocalDescription(await rx.createAnswer());
+  await tx.setRemoteDescription(rx.localDescription!);
+}
+
 test('viewer reports local WebRTC video statistics', async ({ page }) => {
   await page.addInitScript({ path: 'viewer/connection.js' });
   await page.goto('data:text/html,<canvas width="320" height="180"></canvas>');
-  await page.evaluate(async () => {
-    const canvas = document.querySelector('canvas')!;
-    const ctx = canvas.getContext('2d')!;
-    setInterval(() => ctx.fillRect(Math.random() * 300, 0, 5, 5), 100);
-    const tx = new RTCPeerConnection();
-    const rx = new RTCPeerConnection();
-    tx.onicecandidate = e => e.candidate && rx.addIceCandidate(e.candidate);
-    rx.onicecandidate = e => e.candidate && tx.addIceCandidate(e.candidate);
-    tx.addTrack(canvas.captureStream(10).getVideoTracks()[0]);
-    await tx.setLocalDescription(await tx.createOffer());
-    await rx.setRemoteDescription(tx.localDescription!);
-    await rx.setLocalDescription(await rx.createAnswer());
-    await tx.setRemoteDescription(rx.localDescription!);
-  });
+  await page.evaluate(loopback);
   await page.getByText('Connection', { exact: true }).click();
   await expect(page.locator('output')).toContainText('320 × 180', { timeout: 12000 });
   await expect(page.locator('output')).toContainText(/Bitrate\s+[\d.]+ Mbps/);
 });
 
 test('register, host a Tank, admit a guest, record and play video', async ({ page, browser }, testInfo) => {
-  test.setTimeout(60000);
+  test.setTimeout(100000);
   page.setDefaultTimeout(8000);
   const checkWidth = async (width: number, height: number) => {
     await page.setViewportSize({ width, height });
@@ -130,6 +151,14 @@ test('register, host a Tank, admit a guest, record and play video', async ({ pag
     await page.getByLabel('Display name').fill('Test Host');
     for (const input of await page.locator('input[type=password]').all()) await input.fill('test passphrase');
     await page.getByText('Create account', { exact: true }).click();
+    await page.getByRole('button', { name: 'Check connection' }).click();
+    await expect(page.getByText('Connection checks passed')).toBeVisible({ timeout: 9000 });
+    await page.route('**/api/health', route => route.abort(), { times: 1 });
+    await page.getByRole('button', { name: 'Check again' }).click();
+    await expect(page.getByText('Connection needs attention')).toBeVisible({ timeout: 9000 });
+    await expect(page.getByText(/server may be unavailable/)).toBeVisible();
+    await page.getByRole('button', { name: 'Check again' }).click();
+    await expect(page.getByText('Connection checks passed')).toBeVisible({ timeout: 9000 });
     await page.getByPlaceholder(/Name your Tank/).fill('Movie night');
     await page.getByText('Tank settings and presets').click();
     await checkWidth(360, 780);
@@ -143,10 +172,39 @@ test('register, host a Tank, admit a guest, record and play video', async ({ pag
     await expect(page.getByLabel('Video quality')).toHaveValue('1280x720@24');
     await page.getByRole('button', { name: 'New Tank' }).click();
     await page.getByRole('button', { name: 'Create link' }).click();
+    await guest.addInitScript({ path: 'viewer/connection.js' });
+    await guest.route('http://localhost:8081/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: `<canvas width="320" height="180"></canvas><script>(${loopback.toString()})()</script>`,
+    }));
     await guest.goto(await page.locator('.fresh input').inputValue());
+    await guest.getByRole('button', { name: 'Check connection' }).click();
+    await expect(guest.getByText('Connection checks passed')).toBeVisible({ timeout: 9000 });
+    await expect(guest.locator('.tank-frame')).toHaveCount(0);
     await guest.getByRole('button', { name: 'Watch as a guest' }).click();
     await expect(guest.locator('.tank-frame')).toBeVisible();
     await expect(guest.getByRole('button', { name: 'Record', exact: true })).toHaveCount(0);
+    // A brief transport failure must not consume another ticket. A sustained one must.
+    const frame = guest.locator('.tank-frame');
+    const initial = await frame.getAttribute('src');
+    const inside = guest.frameLocator('.tank-frame');
+    await inside.getByText('Connection', { exact: true }).click();
+    await expect(inside.locator('output')).toContainText('320 \u00d7 180', { timeout: 12000 });
+    const simulate = (state: string) => inside.locator('canvas').evaluate((_, value) => {
+      const pc = (window as any).receiver;
+      Object.defineProperty(pc, 'connectionState', { configurable: true, value });
+      pc.dispatchEvent(new Event('connectionstatechange'));
+    }, state);
+    await simulate('disconnected');
+    await expect(guest.locator('.viewer-recovery')).toBeVisible();
+    await simulate('connected');
+    await expect(guest.locator('.viewer-recovery')).toHaveCount(0);
+    expect(await frame.getAttribute('src')).toBe(initial);
+    await simulate('failed');
+    await expect.poll(() => frame.getAttribute('src'), { timeout: 20000 }).not.toBe(initial);
+    await expect(guest.locator('.viewer-recovery')).toHaveCount(0, { timeout: 12000 });
+    await inside.getByText('Connection', { exact: true }).click();
+    await expect(inside.locator('output')).toContainText('320 \u00d7 180', { timeout: 12000 });
     const memberId = randomUUID();
     const tankId = page.url().split('/').pop()!;
     db.prepare("INSERT INTO users (id,username,display_name,password_hash,created_at) VALUES (?,'member2','Second host','x',?)")

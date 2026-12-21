@@ -283,7 +283,7 @@ export class TankService {
     const apiToken = newToken();
     this.creds.set(tank.id, { apiToken, recordable: !!this.cfg.broadcastPipeline });
     try {
-      const containerId = await this.orch.start({ id: tank.id, udpPort: tank.udp_port, name: tank.name, apiToken, startUrl, screen });
+      const containerId = await this.orch.start({ id: tank.id, expiresAt: tank.expires_at, udpPort: tank.udp_port, name: tank.name, apiToken, startUrl, screen });
       this.db.prepare('UPDATE tanks SET container_id = ? WHERE id = ?').run(containerId, tank.id);
       await this.orch.waitReady(tank.id, READY_TIMEOUT_MS);
       const res = this.db
@@ -789,6 +789,10 @@ export class TankService {
   }
 
   /** Every live Tank with host, members, viewers and resource usage (admin dashboard). */
+  async gpuStatus() {
+    return this.orch.gpuStatus?.() ?? null;
+  }
+
   async adminOverview() {
     const rows = this.db
       .prepare(

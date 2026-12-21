@@ -1,3 +1,4 @@
+import { turnProvider } from './turn.ts';
 import { parseTiles, parseTrustedSites, parseWebglGpu, type StartTile, type WebglGpu } from './startpage.ts';
 
 /** Tank recording (docs/RECORDING.md). */
@@ -36,11 +37,14 @@ export interface TankConfig {
   origin: string;
   image: string;
   nvenc?: boolean;
+  gpuSessions?: number;
+  gpuMonitor?: boolean;
   adaptive?: boolean;
   /** Docker network Tank containers join (Caddy and the app are on it too). */
   network: string;
   /** Hostname/IP viewers use to reach the WebRTC UDP ports (Neko NAT1TO1). */
   publicHost: string;
+  turn?: ReturnType<typeof turnProvider>;
   portRange: [number, number];
   screen: string;
   cpus: number;
@@ -95,6 +99,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((o) => o.trim().replace(/\/$/, ''))
     .filter(Boolean);
   const [lo, hi] = (env.TANK_UDP_PORTS ?? '59000-59009').split('-').map(Number);
+  const gpuSessions = Number(env.TANK_GPU_SESSIONS ?? 0);
+  if (!Number.isSafeInteger(gpuSessions) || gpuSessions < 0) throw new Error('Invalid TANK_GPU_SESSIONS');
   const nvenc = env.TANK_ENCODER === 'nvenc';
   if (nvenc && env.TANK_IMAGE !== 'localhost/fishtank-viewer:dev') {
     throw new Error('NVENC requires TANK_IMAGE=localhost/fishtank-viewer:dev');
@@ -125,10 +131,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupKeep: Number(env.BACKUP_KEEP ?? 14),
     tanks: {
       nvenc,
+      gpuSessions,
+      gpuMonitor: env.COMPOSE_PROFILES?.split(',').some(p => p.trim() === 'gpu') ?? false,
       adaptive: env.TANK_IMAGE === 'localhost/fishtank-viewer:dev' && env.TANK_ADAPTIVE !== 'false',
       origin: (env.TANK_ORIGIN ?? 'http://localhost:8081').replace(/\/$/, ''),
       image: env.TANK_IMAGE ?? 'ghcr.io/m1k1o/neko/firefox:3',
       network: env.TANK_NETWORK ?? 'fishtank-tanks',
+      turn: turnProvider(env),
       publicHost: env.TANK_PUBLIC_HOST ?? '127.0.0.1',
       portRange: [lo!, hi ?? lo!],
       screen,

@@ -1,3 +1,4 @@
+import { gpuCapacity, gpuSlots, parseGpu } from '../src/gpu.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.ts';
@@ -42,3 +43,46 @@ for (const failure of ['create', 'start']) {
     assert.deepEqual(events, failure === 'create' ? ['gpu', 'cpu'] : ['gpu', 'removed', 'cpu']);
   });
 }
+
+
+test('GPU sample handles unsupported fields and capacity accounts for observed usage', () => {
+  const cfg = loadConfig({ ...env, TANK_GPU_SESSIONS: '8', COMPOSE_PROFILES: 'gpu' }).tanks;
+  assert.equal(cfg.gpuMonitor, true);
+  assert.throws(() => loadConfig({ ...env, TANK_GPU_SESSIONS: '-1' }), /TANK_GPU_SESSIONS/);
+  const sample = parseGpu('23, 512, 8192, 4, 8\n');
+  assert.deepEqual(sample, { utilization: 23, usedMiB: 512, totalMiB: 8192, encoderLoad: 8, sessions: 4 });
+  assert.equal(parseGpu('0, 512, 8192, 0, 3')?.sessions, null);
+  assert.equal(parseGpu('0, 512, 8192, 0, 0')?.sessions, 0);
+  assert.equal(parseGpu('invalid'), null);
+  assert.equal(parseGpu('[N/A], 512, 8192, [N/A], 2')?.sessions, null);
+  assert.equal(gpuCapacity(cfg, 4, sample).available, true);
+  assert.equal(gpuCapacity(cfg, 0, parseGpu('23, 512, 8192, 5, 3')).available, false);
+  assert.equal(gpuCapacity(cfg, 5, null).available, false);
+  assert.equal(gpuCapacity(cfg, null, sample).available, false);
+  assert.equal(gpuSlots(cfg), 4);
+  assert.equal(gpuSlots({ ...cfg, adaptive: false, broadcastPipeline: null }), 1);
+});
+
+test('concurrent starts share a session budget and releasing a Tank frees its reservation', async () => {
+  const cfg = loadConfig({ ...env, TANK_GPU_SESSIONS: '4' }).tanks;
+  const orch = new DockerOrchestrator(cfg, null);
+  const rows: { Labels: Record<string, string> }[] = [];
+  const assignments: boolean[] = [];
+  Object.assign(orch, {
+    installStartPage: async () => {},
+    docker: {
+      listContainers: async () => [...rows],
+      async createContainer(body: { Labels: Record<string, string>; HostConfig: { DeviceRequests?: unknown } }) {
+        assignments.push(!!body.HostConfig.DeviceRequests);
+        return { id: 'test', async start() { rows.push({ Labels: body.Labels }); } };
+      },
+    },
+  });
+  const start = (id: string) => orch.start({ name: 'test', id, udpPort: 59000, apiToken: 'test' });
+  await Promise.all([start('one'), start('two')]);
+  assert.deepEqual(assignments, [true, false]);
+  assert.equal((await orch.gpuStatus()).reserved, 4);
+  rows.shift();
+  await start('three');
+  assert.deepEqual(assignments, [true, false, true]);
+});

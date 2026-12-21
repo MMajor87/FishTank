@@ -23,7 +23,7 @@ function start(...args) {
   return cid;
 }
 try {
-  const viewer = docker('build', '-q', 'viewer');
+  const viewer = docker('build', '-q', process.env.FT_TEST_VIEWER_DIR || 'viewer');
   docker('network', 'create', '--internal', '--subnet', '10.247.82.0/24', name);
   cleanup.push(['network', 'rm', name]);
   docker('volume', 'create', name);
@@ -62,12 +62,15 @@ try {
         ffprobe -v error -show_entries stream=codec_name,duration,time_base -of csv=p=0 "$f"
         for stream in v a; do
           ffprobe -v error -select_streams "$stream" -show_packets -show_entries packet=dts -of csv=p=0 "$f" |
-            awk -v stream="$stream" 'NR > 1 && $1 <= prev { bad++ } { prev=$1 } END {print stream, "repeated or decreasing packet DTS:", bad+0; if (!NR || bad) exit 1}'
+            awk -v stream="$stream" 'NR > 1 && $1 <= prev { if (bad < 5) print "Invalid:", NR,prev,$1; bad++ } { prev=$1 } END {print stream, "repeated or decreasing packet DTS:", bad+0; if (!NR || bad) exit 1}'
         done
         ffmpeg -v error -xerror -i "$f" -map 0:v -map 0:a -fps_mode passthrough -enc_time_base:v demux -f null -
       done`], { stdio: 'inherit' });
     if (gpu || probeFallback) docker('exec', neko, 'grep', '-q',
       probeFallback ? 'FishTank NVENC probe failed, using CPU' : 'FishTank encoder selected NVENC', '/var/log/neko/neko.log');
+    if (process.env.FT_TEST_VIEWER_DIR) {
+      docker('exec', neko, 'grep', '-q', 'switching recording to CPU', '/var/log/neko/neko.log');
+    }
     console.log('All parts decoded with video and audio.');
   } catch (err) {
     for (const cid of [rec, neko]) console.error(docker('logs', '--tail', '20', cid).replace(/\?key=[\w-]+/g, '?key=redacted'));

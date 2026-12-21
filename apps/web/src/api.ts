@@ -229,6 +229,10 @@ export interface PartyList {
 }
 
 export interface AdminOverview {
+  gpu: {
+    monitoring: boolean; limit: number; required: number; reserved: number | null; available: boolean;
+    sample: { encoderLoad: number | null; utilization: number | null; usedMiB: number | null; totalMiB: number | null; sessions: number | null } | null;
+  } | null;
   discord: { enabled: boolean; members: boolean; role: boolean };
   maintenance: boolean;
   activity: { id: number; at: number; actor: string | null; action: string; target: string }[];
@@ -291,9 +295,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
+    signal,
     credentials: 'same-origin',
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -334,7 +339,7 @@ export const api = {
   joinFriendTank: (id: string) => request<{ tankId: string }>('POST', `/tanks/${id}/join`, {}),
   transferHost: (id: string, userId: string) => request<{ ok: true }>('POST', `/tanks/${id}/host`, { userId }),
   setFriendsCanJoin: (id: string, friendsCanJoin: boolean) => request<{ ok: true }>('PATCH', `/tanks/${id}`, { friendsCanJoin }),
-  tank: (id: string) => request<TankDetail>('GET', `/tanks/${id}`),
+  tank: (id: string, signal?: AbortSignal) => request<TankDetail>('GET', `/tanks/${id}`, undefined, signal),
   drainTank: (id: string) => request<{ ok: true }>('DELETE', `/tanks/${id}`),
   leaveTank: (id: string) => request<{ ok: true }>('POST', `/tanks/${id}/leave`, {}),
   inviteToTank: (id: string, userIds: string[]) => request<{ invited: number }>('POST', `/tanks/${id}/invites`, { userIds }),

@@ -135,3 +135,8 @@ test('backups: consistent copy of the live DB, keeps only the newest N', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('connection preflight rejects missing and unrelated WebSocket origins', async () => {
+  await assert.rejects(app.injectWS('/api/preflight', { headers: { origin: 'https://other.example' } }));
+  await assert.rejects(app.injectWS('/api/preflight', { headers: {} }));
+});

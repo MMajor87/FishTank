@@ -1,3 +1,4 @@
+import { ConnectionCheck } from './ConnectionCheck.tsx';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, type Features, type User } from './api.ts';
 import { Friends } from './Friends.tsx';
@@ -303,6 +304,7 @@ function JoinAsGuestScreen({ code, onAuthed }: { code: string; onAuthed: (u: Use
         <h1 className="brand">
           <span aria-hidden>🐟</span> FishTank
         </h1>
+        {info && <ConnectionCheck />}
         {info === undefined ? (
           <p className="muted">Checking your invite…</p>
         ) : info === null ? (

@@ -57,6 +57,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, hub, tanks
       .all({ now: Date.now() }) as Array<Record<string, unknown> & { id: string; avatarVersion: number | null; guestTankId: string | null }>;
     const shape = (u: (typeof users)[number]) => ({ ...withAvatar(u), disabled: !!u.disabled, totp: !!u.totp, online: hub.isOnline(u.id) });
     return {
+      gpu: config.tanks.nvenc ? await tanks.gpuStatus() : null,
       tanks: await tanks.adminOverview(),
       users: users.filter((u) => !u.guestTankId).map(shape),
       guests: users.filter((u) => u.guestTankId).map(shape),

@@ -6,6 +6,8 @@
     "apps/*"
   ],
   "scripts": {
+    "test:failover": "node e2e/failover.mjs",
+    "test:turn": "node e2e/turn.mjs",
     "test:adaptive": "node e2e/adaptive.mjs",
     "test:containers": "node e2e/containers.mjs",
     "test:browser": "playwright test e2e/browser.spec.ts --workers=1",

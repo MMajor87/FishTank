@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 const local = '127.0.0.1';
-const image = docker('build', '-q', 'viewer');
+const image = docker('build', '-q', process.env.FT_TEST_VIEWER_DIR || 'viewer');
 const pass = randomUUID();
 const cid = docker(
   'run',
@@ -62,11 +62,13 @@ try {
     await sleep(1000);
   }
   assert.match(docker('exec', cid, 'grep', 'FishTank', '/var/log/neko/neko.log'), /NVENC adaptive/);
+  let interrupted = false, dropped = 0;
   let client,
     limit = 0,
     next = 0;
   await new Promise((resolve) => relay.bind(0, local, resolve));
   relay.on('message', (msg, from) => {
+    if (interrupted) { dropped++; return; }
     if (from.port !== 59484) {
       client = from.port;
       relay.send(msg, 59484, local);
@@ -91,6 +93,7 @@ try {
       window.RTCPeerConnection = class extends Original {
         constructor(...args) {
           super(...args);
+          window.initialPeer ??= this;
           window.pc = this;
         }
       };
@@ -155,6 +158,14 @@ while True:
     ],
     { stdio: 'inherit' },
   );
+  if (process.env.FT_TEST_VIEWER_DIR) {
+    const page = pages[0];
+    await page.waitForFunction(async () => [...(await window.pc.getStats()).values()]
+      .some(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.framesDecoded > 160));
+    docker('exec', cid, 'grep', '-q', 'switching live video to CPU', '/var/log/neko/neko.log');
+    assert.equal(await page.evaluate(() => window.pc === window.initialPeer), true, 'peer replaced during failover');
+    console.log('NVENC failure switched live video to CPU on the original peer.');
+  }
   const sizes = () =>
     Promise.all(
       pages.map((p) =>
@@ -191,10 +202,34 @@ while True:
   }
   await waitForPlayback('initial', (h) => h === 720, 30000);
   assert.ok(client, 'limited viewer bypassed UDP relay');
+  const viewer = pages[1];
+  await viewer.getByText('Connection', { exact: true }).first().click();
+  const quality = viewer.getByRole('combobox', { name: 'Quality', exact: true });
+  assert.equal(await quality.inputValue(), 'auto');
+  for (const [mode, height] of [['low', 360], ['medium', 540], ['high', 720]]) {
+    await quality.selectOption(mode);
+    await waitForPlayback(mode, h => h === height, 20000);
+    assert.equal(await quality.inputValue(), mode);
+    assert.ok(await quality.isEnabled());
+  }
+  await quality.selectOption('auto');
+  await viewer.getByText('Currently high', { exact: true }).waitFor({ timeout: 8000 });
   limit = 1250;
   await waitForPlayback('limited', (h) => h === 360 || h === 540, 60000);
   limit = 0;
   await waitForPlayback('recovered', (h) => h === 720, 90000);
+  // Drop traffic in both directions without closing either browser or the Tank.
+  interrupted = true;
+  await sleep(2000);
+  const before = await sizes();
+  await sleep(6000);
+  const during = await sizes();
+  assert.ok(dropped > 0, 'no traffic passed through the interrupted relay');
+  // Neko can replace the peer during an outage. Its fresh stats may be empty.
+  assert.ok(!during[1][2] || during[1][2] === before[1][2], 'limited viewer still receiving packets');
+  assert.ok(during[0][1] > before[0][1], 'unrelated viewer stopped decoding');
+  interrupted = false;
+  await waitForPlayback('reconnected', h => [360, 540, 720].includes(h), 60000);
 } finally {
   await browser?.close();
   closed = true;

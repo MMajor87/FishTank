@@ -86,6 +86,29 @@ export function AdminPage({ me }: { me: string }) {
           : 'Pause new Tanks before an upgrade. Existing sessions stay open.'}</p>
       </section>
 
+      {data.gpu && <section className="card">
+        <div className="card-head">
+          <h2>NVIDIA GPU</h2>
+          <span className="small muted">{data.gpu.available ? 'Next Tank will try NVENC' : 'Next Tank will use CPU'}</span>
+        </div>
+        {data.gpu.sample ? (
+          <div className="gpu-meters">
+            <Meter value={data.gpu.sample.utilization} max={100}
+              label={data.gpu.sample.utilization == null ? 'GPU load unavailable' : `GPU load ${data.gpu.sample.utilization}%`} />
+            <Meter value={data.gpu.sample.usedMiB} max={data.gpu.sample.totalMiB || 1}
+              label={`VRAM ${data.gpu.sample.usedMiB ?? '-'} / ${data.gpu.sample.totalMiB ?? '-'} MiB`} />
+            <Meter value={data.gpu.sample.encoderLoad} max={100}
+              label={data.gpu.sample.encoderLoad == null ? 'Encoder load unavailable' : `Encoder load ${data.gpu.sample.encoderLoad}%`} />
+            <span className="small">Driver-reported sessions {data.gpu.sample.sessions ?? 'unavailable'}</span>
+          </div>
+        ) : <p className="small muted">{data.gpu.monitoring ? 'GPU readings unavailable.' : 'Enable the gpu Compose profile for live readings.'}</p>}
+        <p className="small muted">
+          {data.gpu.reserved === null ? 'Reservations unavailable' : `${data.gpu.reserved} sessions reserved by FishTank`}
+          {data.gpu.limit ? ` (budget ${data.gpu.limit})` : ' (no configured limit)'}.
+          {' '}Each new GPU Tank reserves {data.gpu.required} {data.gpu.required === 1 ? 'session' : 'sessions'}.
+        </p>
+      </section>}
+
       <section className="card">
         <div className="card-head">
           <h2>Live Tanks</h2>

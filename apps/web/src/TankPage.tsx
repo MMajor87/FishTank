@@ -4,6 +4,7 @@ import { RecBadge, TimerPicker, clock, span, stopAtFor, timeOfDay, useNow, type 
 import { sendRealtime, useRealtimeEvent } from './realtime.ts';
 import { Link, navigate } from './router.tsx';
 import { Avatar } from './Avatar.tsx';
+import { useViewerRecovery } from './useViewerRecovery.ts';
 import { SideCard } from './SideCard.tsx';
 
 const REASONS: Record<string, string> = {
@@ -62,6 +63,11 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
   }, []);
 
   const status = detail?.tank.status;
+  const viewer = useViewerRecovery(id, status === 'open' && !removed && !notFound ? src : null, (d) => {
+    setDetail(d);
+    sessionRole.current = d.role;
+    setSrc(d.embedUrl ?? null);
+  }, () => setNotFound(true));
 
   // Tell the server this tab is watching (drives idle detection and "watching" badges).
   useEffect(() => {
@@ -128,13 +134,21 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
           </div>
         )}
         {status === 'open' && src ? (
-          <iframe
-            className="tank-frame"
-            src={src}
-            title={`Tank: ${detail.tank.name}`}
-            allow="autoplay; fullscreen; clipboard-read; clipboard-write"
-            referrerPolicy="no-referrer"
-          />
+          <>
+            {viewer.notice && <div className="viewer-recovery" role="status">
+              {viewer.notice}
+              <button className="small-btn" onClick={viewer.retry}>Retry now</button>
+            </div>}
+            <iframe
+              key={src}
+              ref={viewer.frame}
+              className="tank-frame"
+              src={src}
+              title={`Tank: ${detail.tank.name}`}
+              allow="autoplay; fullscreen; clipboard-read; clipboard-write"
+              referrerPolicy="no-referrer"
+            />
+          </>
         ) : (
           <div className="tank-filling">
             <div className="bubbles" aria-hidden>
