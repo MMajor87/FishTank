@@ -24,7 +24,13 @@ test('shared wheel works offline and lands on the announced choice', async ({ pa
   await choices.fill(names.join('\n'));
   await spin.click();
   const disc = page.locator('canvas');
-  await expect.poll(() => disc.evaluate(el => el.getAnimations().length)).toBe(1);
+  const motion = await disc.evaluate(el => {
+    const effect = el.getAnimations()[0].effect as KeyframeEffect;
+    const [start, end] = effect.getKeyframes().map(k => parseFloat(String(k.transform).slice(7)));
+    return { travel: end - start, duration: Number(effect.getTiming().duration) };
+  });
+  expect(motion.travel).toBeGreaterThanOrEqual(480);
+  expect(motion.travel * 1.5 / (motion.duration / 1000)).toBeLessThanOrEqual(225.01);
   await expect(page.locator('output')).toHaveText(/^Winner: /, { timeout: 7000 });
   const angle = await disc.evaluate(el => parseFloat(el.style.transform.slice(7)));
   await expect(page.locator('output')).toHaveText('Winner: ' + names[Math.floor((360 - angle) / 120)]);
@@ -48,11 +54,23 @@ test('host schedules, updates and cancels a Discord party, then sends a member-o
     await app.listen({ host: '127.0.0.1', port: 39724 });
     const uid = randomUUID();
     db.prepare("INSERT INTO users (id,username,display_name,password_hash,role,created_at) VALUES (?,'partyhost','Host','x','admin',?)").run(uid, Date.now());
+    const friend = randomUUID();
+    db.prepare("INSERT INTO users (id,username,display_name,password_hash,created_at) VALUES (?,'filmfan','Fan','x',?)").run(friend, Date.now());
+    db.prepare("INSERT INTO friendships VALUES (?, ?, 'accepted', ?, ?, ?)").run(...[uid, friend].sort(), uid, Date.now(), Date.now());
     await page.context().addCookies([{ name: SESSION_COOKIE, value: createSession(db, uid, 1), url: origin }]);
     await page.route('http://localhost:8081/**', route => route.fulfill({ contentType: 'text/html', body: 'Test Tank' }));
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(origin);
+    await page.getByText('Friend groups (0)').tap();
+    await page.getByRole('button', { name: 'New group' }).tap();
+    await page.getByLabel('Group name').fill('Film club');
+    await page.getByLabel(/@filmfan/).check();
+    await page.getByRole('button', { name: 'Save group' }).tap();
+    await expect(page.getByRole('button', { name: 'Edit Film club (1)' })).toBeVisible();
+    await page.reload();
     await page.getByRole('button', { name: 'Schedule party' }).tap();
+    await page.getByRole('button', { name: 'Add Film club (1)' }).tap();
+    await expect(page.locator('fieldset').getByLabel(/@filmfan/)).toBeChecked();
     await page.getByLabel('Party name').fill('Friday films');
     await page.getByLabel('Announce in Discord').check();
     await page.getByLabel('When the Tank opens').selectOption('members');
@@ -74,6 +92,9 @@ test('host schedules, updates and cancels a Discord party, then sends a member-o
     await app.parties.tick();
     expect(posts[2]).toContain('Cancelled');
     await page.getByRole('button', { name: 'New Tank' }).tap();
+    await page.getByRole('button', { name: 'Invite Film club (1)' }).tap();
+    await expect(page.getByText('Invited', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Invite Film club (1)' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Send invite to Discord' }).tap();
     await expect(page.getByText('Invite sent to Discord.')).toBeVisible();
     const code = posts[3].match(/TANK-[A-Z0-9-]+/)![0];

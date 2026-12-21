@@ -28,7 +28,7 @@ for (const [uid, username, role] of [[host, 'first', 'admin'], [member, 'second'
 }
 db.prepare("INSERT INTO tanks(id,name,host_id,status,udp_port,created_at,last_active_at,expires_at) VALUES (?,'Check',?,'open',59000,?,?,?)")
   .run(id, host, now, now, now + 3600000);
-for (const uid of [host, member]) db.prepare('INSERT INTO tank_members VALUES (?,?,?,?)').run(id, uid, uid === host ? 'host' : 'guest', now);
+for (const uid of [host, member]) db.prepare('INSERT INTO tank_members (tank_id, user_id, role, joined_at) VALUES (?,?,?,?)').run(id, uid, uid === host ? 'host' : 'guest', now);
 const headers = { origin: config.publicUrl, cookie: SESSION_COOKIE + '=' + createSession(db, host, 1) };
 const url = '/api/tanks/' + id + '/recording';
 async function until(check: () => boolean) {
@@ -63,7 +63,8 @@ try {
       socket.on('error', reject);
       function select(id: string) {
         const type = steps.length > 2 ? 'lower' : 'higher';
-        socket.send(JSON.stringify({ event: 'signal/video', payload: { selector: { id, type } } }));
+        // Let each real GStreamer pipeline start before tearing it down for the next level.
+        setTimeout(() => socket.send(JSON.stringify({ event: 'signal/video', payload: { selector: { id, type } } })), 500);
       }
       socket.on('message', data => {
         const { event, payload } = JSON.parse(data.toString());
@@ -92,6 +93,16 @@ try {
   } finally { socket.close(); }
   const started = await app.inject({ method: 'POST', url, headers, payload: { audience: 'participants' } });
   assert.equal(started.statusCode, 201, started.body);
+  const room = `http://tank-${id}:8080/${id}/api/room/`;
+  const auth = { Cookie: 'NEKO_SESSION=' + session.cookie };
+  const take = await fetch(room + 'control/take', { method: 'POST', headers: auth });
+  assert.ok(take.ok, await take.text());
+  const shutter = await fetch(room + 'shutter', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json', 'X-FishTank-Shutter': '1' },
+    body: JSON.stringify({ closed: true }),
+  });
+  assert.equal(shutter.status, 409, await shutter.text());
+  console.log('Active recording prevents shutter closure.');
   const rid = started.json().recording.id;
   const row = () => app.recordings.get(rid)!;
   const firstKey = row().key_hash;

@@ -39,7 +39,9 @@ export interface Friend extends UserSummary {
 export interface PendingRequest extends UserSummary {
   sentAt: number;
 }
+export type FriendGroup = { id: string; name: string; members: string[] };
 export interface Relations {
+  groups: FriendGroup[];
   friends: Friend[];
   incoming: PendingRequest[];
   outgoing: PendingRequest[];
@@ -327,6 +329,8 @@ export const api = {
     request<{ id: string; code: string; expiresAt: number }>('POST', '/registration-codes', note ? { note } : {}),
   revokeCode: (id: string) => request<{ ok: true }>('DELETE', `/registration-codes/${id}`),
 
+  saveGroup: (group: { id?: string; name: string; members: string[] }) => request<{ id: string }>('POST', '/friends/groups', group),
+  deleteGroup: (id: string) => request('DELETE', `/friends/groups/${id}`),
   relations: () => request<Relations>('GET', '/friends'),
   sendFriendRequest: (username: string) => request<{ status: 'pending' | 'accepted' }>('POST', '/friends/requests', { username }),
   acceptFriend: (userId: string) => request<{ ok: true }>('POST', `/friends/requests/${userId}/accept`, {}),

@@ -13,7 +13,12 @@ type Props = { presets: PartySettings[]; maintenance: boolean; onChange: () => v
 
 export function Parties({ presets, maintenance, onChange }: Props) {
   const [data, setData] = useState<PartyList | null>(null);
-  const [friends, setFriends] = useState<Relations['friends']>([]);
+  const [relations, setRelations] = useState<Relations | null>(null);
+  const friends = relations?.friends ?? [];
+  const loadFriends = () => api.relations().then(r => {
+    setRelations(r);
+    setInvitees(ids => ids.filter(id => r.friends.some(f => f.id === id)));
+  }, () => setError('Could not load friends.'));
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState('');
   const [newTime, setNewTime] = useState('');
@@ -39,6 +44,7 @@ export function Parties({ presets, maintenance, onChange }: Props) {
     return () => clearInterval(timer);
   }, []);
   useRealtimeEvent(e => {
+    if (editing && (e.type === 'friends.changed' || e.type === 'connected')) void loadFriends();
     if (e.type === 'party.changed' || e.type === 'connected' || e.type === 'friends.changed') {
       load();
       if (e.type === 'party.changed') onChange();
@@ -60,7 +66,7 @@ export function Parties({ presets, maintenance, onChange }: Props) {
         if (!editing && data) {
           setDuration(Math.min(120, data.maxMinutes));
           setStart(localTime(Date.now() + 3600000));
-          api.relations().then(r => setFriends(r.friends), () => setError('Could not load friends.'));
+          void loadFriends();
         }
         setEditing(!editing);
       }}>{editing ? 'Close form' : 'Schedule party'}</button>
@@ -103,7 +109,15 @@ export function Parties({ presets, maintenance, onChange }: Props) {
       </select></label>}
       <small className="muted">The Tank closes at the scheduled end or earlier under normal idle and lifetime limits. You can open it up to 15 minutes early.</small>
       {friends.length > 0 && <fieldset><legend>Invite friends</legend>
-        {friends.map(f => <label key={f.id} className="row"><input type="checkbox" checked={invitees.includes(f.id)}
+        {relations?.groups.map(g => <button type="button" className="small-btn group-invite" key={g.id}
+          disabled={g.members.every(id => invitees.includes(id))}
+          onClick={() => {
+            const ids = [...new Set([...invitees, ...g.members])];
+            if (ids.length > 50) return setError('Select up to 50 friends per party.');
+            setError('');
+            setInvitees(ids);
+          }}>Add {g.name} ({g.members.length})</button>)}
+        {friends.map(f => <label key={f.id} className="row"><input type="checkbox" checked={invitees.includes(f.id)} disabled={invitees.length >= 50 && !invitees.includes(f.id)}
           onChange={() => setInvitees(toggle(invitees, f.id))} />{f.displayName} (@{f.username})</label>)}
       </fieldset>}
       <fieldset><legend>Remind me and invited friends</legend>

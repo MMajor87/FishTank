@@ -1,0 +1,224 @@
+diff --git a/server/internal/api/room/broadcast.go b/server/internal/api/room/broadcast.go
+index 78efa8b..2fd24ee 100644
+--- a/server/internal/api/room/broadcast.go
++++ b/server/internal/api/room/broadcast.go
+@@ -1,6 +1,7 @@
+ package room
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"net/http"
+ 
+ 	"github.com/m1k1o/neko/server/pkg/types/event"
+@@ -23,6 +24,9 @@ func (h *RoomHandler) broadcastStatus(w http.ResponseWriter, r *http.Request) er
+ }
+ 
+ func (h *RoomHandler) broadcastStart(w http.ResponseWriter, r *http.Request) error {
++	shutter.Capture.Lock()
++	defer shutter.Capture.Unlock()
++	if shutter.Hidden("") { return utils.HttpForbidden("shutter closed") }
+ 	data := &BroadcastStatusPayload{}
+ 	if err := utils.HttpJsonRequest(w, r, data); err != nil {
+ 		return err
+diff --git a/server/internal/api/room/handler.go b/server/internal/api/room/handler.go
+index 3c33a33..30c19a4 100644
+--- a/server/internal/api/room/handler.go
++++ b/server/internal/api/room/handler.go
+@@ -55,6 +55,8 @@ func New(
+ }
+ 
+ func (h *RoomHandler) Route(r types.Router) {
++	r.Get("/shutter", h.shutter)
++	r.Post("/shutter", h.shutter)
+ 	r.With(auth.AdminsOnly).Route("/settings", func(r types.Router) {
+ 		r.Post("/", h.settingsSet)
+ 		r.Get("/", h.settingsGet)
+diff --git a/server/internal/api/room/screen.go b/server/internal/api/room/screen.go
+index 1442069..30903b5 100644
+--- a/server/internal/api/room/screen.go
++++ b/server/internal/api/room/screen.go
+@@ -1,6 +1,7 @@
+ package room
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"net/http"
+ 	"strconv"
+ 
+@@ -51,6 +52,9 @@ func (h *RoomHandler) screenConfigurationsList(w http.ResponseWriter, r *http.Re
+ }
+ 
+ func (h *RoomHandler) screenShotGet(w http.ResponseWriter, r *http.Request) error {
++	shutter.Capture.Lock()
++	defer shutter.Capture.Unlock()
++	if shutter.Hidden("") { return utils.HttpForbidden("shutter closed") }
+ 	quality, err := strconv.Atoi(r.URL.Query().Get("quality"))
+ 	if err != nil {
+ 		quality = 90
+@@ -70,6 +74,9 @@ func (h *RoomHandler) screenShotGet(w http.ResponseWriter, r *http.Request) erro
+ }
+ 
+ func (h *RoomHandler) screenCastGet(w http.ResponseWriter, r *http.Request) error {
++	shutter.Capture.Lock()
++	defer shutter.Capture.Unlock()
++	if shutter.Hidden("") { return utils.HttpForbidden("shutter closed") }
+ 	// display fallback image when private mode is enabled even if screencast is not
+ 	if session, ok := auth.GetSession(r); ok && session.PrivateModeEnabled() {
+ 		if h.privateModeImage != nil {
+diff --git a/server/internal/api/room/settings.go b/server/internal/api/room/settings.go
+index 83344e4..63edc1c 100644
+--- a/server/internal/api/room/settings.go
++++ b/server/internal/api/room/settings.go
+@@ -1,6 +1,7 @@
+ package room
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"encoding/json"
+ 	"io"
+ 	"net/http"
+@@ -16,6 +17,9 @@ func (h *RoomHandler) settingsGet(w http.ResponseWriter, r *http.Request) error
+ }
+ 
+ func (h *RoomHandler) settingsSet(w http.ResponseWriter, r *http.Request) error {
++	shutter.Capture.Lock()
++	defer shutter.Capture.Unlock()
++	if shutter.Hidden("") { return utils.HttpForbidden("shutter closed") }
+ 	session, _ := auth.GetSession(r)
+ 
+ 	// We read the request body first and unmashal it inside the UpdateSettingsFunc
+diff --git a/server/internal/session/manager.go b/server/internal/session/manager.go
+index 67cf14b..f7b7670 100644
+--- a/server/internal/session/manager.go
++++ b/server/internal/session/manager.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"errors"
+ 	"slices"
+ 	"sync"
+@@ -248,7 +249,13 @@ func (manager *SessionManagerCtx) setHost(session, host types.Session) {
+ 		hostId = host.ID()
+ 	}
+ 
++	shutter.Lock()
++	if shutter.Owner != "" && hostId != shutter.Owner {
++		shutter.Unlock()
++		return
++	}
+ 	manager.hostId.Store(hostId)
++	shutter.Unlock()
+ 	manager.emmiter.Emit("host_changed", session, host)
+ }
+ 
+diff --git a/server/internal/webrtc/manager.go b/server/internal/webrtc/manager.go
+index 1a0c71e..0c8050c 100644
+--- a/server/internal/webrtc/manager.go
++++ b/server/internal/webrtc/manager.go
+@@ -310,7 +310,7 @@ func (manager *WebRTCManagerCtx) CreatePeer(session types.Session) (*webrtc.Sess
+ 	}
+ 
+ 	// audio track
+-	audioTrack, err := NewTrack(logger, audioCodec, connection)
++	audioTrack, err := NewTrack(session.ID(), logger, audioCodec, connection)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+@@ -326,7 +326,7 @@ func (manager *WebRTCManagerCtx) CreatePeer(session types.Session) (*webrtc.Sess
+ 
+ 	// video track
+ 	videoRtcp := make(chan []rtcp.Packet, 1)
+-	videoTrack, err := NewTrack(logger, videoCodec, connection, WithRtcpChan(videoRtcp))
++	videoTrack, err := NewTrack(session.ID(), logger, videoCodec, connection, WithRtcpChan(videoRtcp))
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+diff --git a/server/internal/webrtc/peer.go b/server/internal/webrtc/peer.go
+index 1bc502c..b2a04ab 100644
+--- a/server/internal/webrtc/peer.go
++++ b/server/internal/webrtc/peer.go
+@@ -1,6 +1,7 @@
+ package webrtc
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"bytes"
+ 	"encoding/binary"
+ 	"sync"
+@@ -480,6 +481,7 @@ func (peer *WebRTCPeerCtx) Audio() types.PeerAudio {
+ //
+ 
+ func (peer *WebRTCPeerCtx) SendCursorPosition(x, y int) error {
++	if shutter.Hidden(peer.session.ID()) { return nil }
+ 	peer.mu.Lock()
+ 	defer peer.mu.Unlock()
+ 
+@@ -512,6 +514,7 @@ func (peer *WebRTCPeerCtx) SendCursorPosition(x, y int) error {
+ }
+ 
+ func (peer *WebRTCPeerCtx) SendCursorImage(cur *types.CursorImage, img []byte) error {
++	if shutter.Hidden(peer.session.ID()) { return nil }
+ 	peer.mu.Lock()
+ 	defer peer.mu.Unlock()
+ 
+diff --git a/server/internal/webrtc/track.go b/server/internal/webrtc/track.go
+index 39b6bca..bf71b92 100644
+--- a/server/internal/webrtc/track.go
++++ b/server/internal/webrtc/track.go
+@@ -1,9 +1,11 @@
+ package webrtc
+ 
+ import (
++	"github.com/m1k1o/neko/server/pkg/shutter"
+ 	"errors"
+ 	"io"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/pion/rtcp"
+ 	"github.com/pion/webrtc/v4"
+@@ -15,6 +17,8 @@ import (
+ )
+ 
+ type Track struct {
++	viewer string
++	waitForKey atomic.Bool
+ 	logger zerolog.Logger
+ 	track  *webrtc.TrackLocalStaticSample
+ 
+@@ -37,7 +41,7 @@ func WithRtcpChan(rtcp chan []rtcp.Packet) trackOption {
+ 	}
+ }
+ 
+-func NewTrack(logger zerolog.Logger, codec codec.RTPCodec, connection *webrtc.PeerConnection, opts ...trackOption) (*Track, error) {
++func NewTrack(viewer string, logger zerolog.Logger, codec codec.RTPCodec, connection *webrtc.PeerConnection, opts ...trackOption) (*Track, error) {
+ 	id := codec.Type.String()
+ 	track, err := webrtc.NewTrackLocalStaticSample(codec.Capability, id, "stream")
+ 	if err != nil {
+@@ -45,6 +49,7 @@ func NewTrack(logger zerolog.Logger, codec codec.RTPCodec, connection *webrtc.Pe
+ 	}
+ 
+ 	t := &Track{
++		viewer: viewer,
+ 		logger: logger.With().Str("id", id).Logger(),
+ 		track:  track,
+ 		rtcpCh: nil,
+@@ -116,6 +121,16 @@ func (t *Track) sampleReader() {
+ }
+ 
+ func (t *Track) WriteSample(sample types.Sample) {
++	// Gate both audio and video before enqueueing, including newly negotiated peers.
++	if shutter.Hidden(t.viewer) {
++		if t.track.ID() == "video" { t.waitForKey.Store(true) }
++		return
++	}
++	// Resume on an independently decodable picture after the private frames.
++	if t.waitForKey.Load() {
++		if sample.DeltaUnit { return }
++		t.waitForKey.Store(false)
++	}
+ 	select {
+ 	case <-t.done:
+ 	case t.sample <- sample:

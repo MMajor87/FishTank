@@ -14,8 +14,8 @@ textarea { margin:12px 0; color:white; background:#061422; border:1px solid #437
 button { background:#74efcd; color:#062432; border:none; font-weight:bold; cursor:pointer }
 button:disabled { opacity:.55 }
 figure { margin:0; text-align:center; min-width:0 }
-.disc { position:relative; width:min(100%,68vh); margin:20px auto }
-canvas { width:100%; display:block; border-radius:50%; border:7px solid #efffff; box-shadow:0 14px 50px #0006 }
+.disc { position:relative; width:min(100%,68vh); margin:20px auto; border-radius:50%; border:7px solid #efffff; box-shadow:0 14px 50px #0006 }
+canvas { width:100%; display:block; will-change:transform; pointer-events:none }
 .disc::after { content:''; position:absolute; top:-16px; left:calc(50% - 21px); border:21px solid transparent; border-top:46px solid white; filter:drop-shadow(0 4px 3px #0007) }
 output { display:block; min-height:2em; font-size:clamp(22px,3vw,36px); font-weight:bold; overflow-wrap:anywhere }
 @media(max-width:680px) { main { grid-template-columns:1fr } textarea { height:120px } }
@@ -62,7 +62,7 @@ function preview() {
   for (const [i,label] of labels.entries()) {
     ctx.beginPath();
     ctx.moveTo(0,0);
-    ctx.arc(0,0,500,0,arc);
+    ctx.arc(0,0,500,0,arc + 0.002);
     ctx.fillStyle = colors[i % colors.length];
     ctx.fill();
     ctx.rotate(arc / 2);
@@ -85,11 +85,15 @@ spin.onclick = async () => {
   result.textContent = 'Spinning…';
   const winner = Math.floor(Math.random() * options.length);
   const target = 360 - (winner + .5) * 360 / options.length;
+  // Keep peak motion below 15 degrees per frame even on the 15 fps stream.
+  // Normalize relative to the previous stop so repeat spins always move forward.
+  const travel = 480 + ((target - rotation + 600) % 360);
+  const duration = Math.max(3800, travel / 150 * 1000);
   const animation = canvas.animate([
     { transform: 'rotate(' + rotation + 'deg)' },
-    { transform: 'rotate(' + (1800 + target) + 'deg)' }
-  ], { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 4300,
-       easing:'cubic-bezier(.12,.54,.18,1)' });
+    { transform: 'rotate(' + (rotation + travel) + 'deg)' }
+  ], { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : duration,
+       easing:'cubic-bezier(.333333,0,.666667,1)' });
   await animation.finished;
   rotation = target;
   canvas.style.transform = 'rotate(' + target + 'deg)';

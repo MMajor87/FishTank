@@ -665,3 +665,6 @@ body:has(.tank-layout.theater) .topbar { display: none; }
 .poll-choice { white-space: normal; min-width: 0; }
 .poll-choice:disabled { opacity: 1; cursor: default; }
 .round-prompt { position: absolute; z-index: 2; bottom: 56px; left: 50%; transform: translateX(-50%); }
+
+.friend-groups summary { cursor: pointer; font-weight: 600; }
+.friend-groups button, .group-invite { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }

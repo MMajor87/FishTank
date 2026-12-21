@@ -214,3 +214,25 @@ test('websocket: heartbeat closes sockets whose account was disabled', async () 
   app.hub.sweep((c) => c.userId !== a.id); // what the 30s heartbeat does, with the real check stubbed
   assert.equal(await closed, 4001);
 });
+
+test('private friend groups allow only current friends and clear removed friendships', async () => {
+  const owner = makeUser('groupowner'), friend = makeUser('groupfriend');
+  const path = '/friends/groups';
+  const draft = { name: 'Film club', members: [friend.id] };
+  await call(owner, 'POST', '/friends/requests', { username: friend.username });
+  assert.equal((await call(owner, 'POST', path, draft)).statusCode, 400);
+  await call(friend, 'POST', '/friends/requests/' + owner.id + '/accept');
+  const created = await call(owner, 'POST', path, draft);
+  assert.equal(created.statusCode, 200, created.body);
+  const { id } = created.json();
+  assert.deepEqual((await relations(owner)).groups, [{ ...draft, id }]);
+  assert.deepEqual((await relations(friend)).groups, []);
+  assert.equal((await call(owner, 'POST', path, { ...draft, name: ' film CLUB ' })).statusCode, 409);
+  assert.equal((await call(friend, 'POST', path, { ...draft, id, members: [owner.id] })).statusCode, 404);
+  assert.equal((await call(friend, 'DELETE', path + '/' + id)).statusCode, 404);
+  assert.equal((await call(owner, 'POST', path, { ...draft, id, name: 'Films' })).statusCode, 200);
+  await call(friend, 'DELETE', '/friends/' + owner.id);
+  assert.deepEqual((await relations(owner)).groups, [{ id, name: 'Films', members: [] }]);
+  assert.equal((await call(owner, 'DELETE', path + '/' + id)).statusCode, 200);
+  assert.deepEqual((await relations(owner)).groups, []);
+});

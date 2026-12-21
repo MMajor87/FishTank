@@ -9,6 +9,7 @@ const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).t
 const net = 'ft-turn-' + randomUUID();
 const secret = randomUUID();
 const pass = randomUUID();
+const memberPass = randomUUID();
 const image = docker('build', '-q', 'viewer');
 const cleanup = [];
 let browser;
@@ -31,7 +32,7 @@ try {
   })(randomUUID(), Date.now() + 120000);
   // No published Tank UDP port. Only coturn can reach the ICE candidate.
   const cid = start('--ip', '10.247.83.3', '-p', '127.0.0.1::8080',
-    '-e', 'NEKO_SESSION_COOKIE_ENABLED=true', '-e', 'NEKO_MEMBER_MULTIUSER_USER_PASSWORD=' + randomUUID(),
+    '-e', 'NEKO_SESSION_COOKIE_ENABLED=true', '-e', 'NEKO_MEMBER_MULTIUSER_USER_PASSWORD=' + memberPass,
     '-e', 'NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD=' + pass,
     '-e', 'NEKO_WEBRTC_NAT1TO1=10.247.83.3', '-e', 'NEKO_WEBRTC_UDPMUX=59484',
     '-e', 'NEKO_WEBRTC_ICELITE=1', '-e', 'NEKO_WEBRTC_ICESERVERS_FRONTEND=' + JSON.stringify([server]),
@@ -46,14 +47,15 @@ try {
   }
   const login = await page.request.post(url + '/api/login', { data: { username: 'tester', password: pass } });
   assert.ok(login.ok());
-  await page.addInitScript(() => {
+  const relayOnly = () => {
     window.RTCPeerConnection = class extends RTCPeerConnection {
       constructor(config) {
         super({ ...config, iceTransportPolicy: 'relay' });
         window.pc = this;
       }
     };
-  });
+  };
+  await page.addInitScript(relayOnly);
   await page.goto(url);
   await page.waitForFunction(async () => {
     if (!window.pc) return false;
@@ -95,6 +97,49 @@ try {
   }
   assert.ok(await page.evaluate(() => window.originalPeer === window.pc && window.pc.connectionState === 'connected'));
   console.log('Compact controls and full tools share one peer at desktop and mobile widths.');
+  // Give a regular member control. Even the Tank admin must stop receiving media.
+  async function viewer(name) {
+    const tab = await browser.newPage();
+    const login = await tab.request.post(url + '/api/login', { data: { username: name, password: memberPass } });
+    assert.ok(login.ok());
+    await tab.addInitScript(relayOnly);
+    await tab.goto(url);
+    return { tab, id: (await login.json()).id };
+  }
+  const { tab, id } = await viewer('controller');
+  const room = url + '/api/room/';
+  const shutter = (p, closed) => p.request.post(room + 'shutter', {
+    headers: { 'X-FishTank-Shutter': '1' }, data: { closed },
+  });
+  const bytes = p => p.evaluate(async () => {
+    if (!window.pc) return -1;
+    const rows = [...(await window.pc.getStats()).values()];
+    return rows.filter(r => r.type === 'inbound-rtp').reduce((n, r) => n + r.bytesReceived, 0);
+  });
+  await tab.waitForFunction(() => window.pc?.connectionState === 'connected', null, { timeout: 25000 });
+  assert.ok((await page.request.post(room + 'control/give/' + id)).ok());
+  assert.equal((await shutter(page, true)).status(), 403);
+  await tab.getByRole('button', { name: 'Close shutter' }).click({ timeout: 8000 });
+  await page.getByText('Shutter closed', { exact: true }).waitFor({ timeout: 8000 });
+  await page.request.post(room + 'control/take');
+  assert.equal((await shutter(page, false)).status(), 403);
+  assert.equal((await (await page.request.get(room + 'control')).json()).host_id, id);
+  assert.equal((await page.request.get(room + 'screen/shot.jpg')).status(), 403);
+  assert.equal((await page.request.post(room + 'broadcast/start', { data: {} })).status(), 403);
+  const late = (await viewer('late')).tab;
+  await late.getByText('Shutter closed', { exact: true }).waitFor({ timeout: 8000 });
+  await late.waitForFunction(() => window.pc?.connectionState === 'connected', null, { timeout: 25000 });
+  const blocked = await bytes(page), live = await bytes(tab);
+  await sleep(1800);
+  assert.equal(await bytes(page), blocked);
+  assert.equal(await bytes(late), 0);
+  assert.ok(await bytes(tab) > live);
+  tab.once('dialog', d => d.accept());
+  await tab.getByRole('button', { name: /Resume sharing/ }).click({ timeout: 5000 });
+  await page.getByText('Shutter closed', { exact: true }).waitFor({ state: 'hidden', timeout: 8000 });
+  await sleep(1500);
+  assert.ok(await bytes(page) > blocked && await bytes(late) > 0);
+  console.log('Controller-only shutter blocked media for admin and late viewer, then resumed.');
   console.log('Browser decoded video over an authenticated TCP TURN relay.');
 } finally {
   await browser?.close();

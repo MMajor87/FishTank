@@ -4,7 +4,7 @@ import { useRealtimeEvent } from './realtime.ts';
 import { navigate } from './router.tsx';
 import { Avatar } from './Avatar.tsx';
 
-const EMPTY: Relations = { friends: [], incoming: [], outgoing: [], blocked: [] };
+const EMPTY: Relations = { groups: [], friends: [], incoming: [], outgoing: [], blocked: [] };
 
 /** Friends panel: refetches when the realtime socket says relationships changed; live presence. */
 export function Friends({ myUsername }: { myUsername: string }) {
@@ -72,6 +72,7 @@ export function Friends({ myUsername }: { myUsername: string }) {
       </form>
       {message && <p className={message.kind === 'error' ? 'error' : 'ok'}>{message.text}</p>}
 
+      <FriendGroups rel={rel} refresh={load} />
       {rel.incoming.length > 0 && (
         <div className="group">
           <h3>Requests</h3>
@@ -194,4 +195,51 @@ function Person({ name, username, url, id }: { name: string; username: string; u
     </span>
     </>
   );
+}
+
+function FriendGroups({ rel, refresh }: { rel: Relations; refresh: () => Promise<void> }) {
+  const [draft, setDraft] = useState<Relations['groups'][number] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!rel.friends.length && !rel.groups.length) return null;
+  const members = draft?.members.filter(id => rel.friends.some(f => f.id === id)) ?? [];
+  async function update(action: () => Promise<unknown>) {
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+      await refresh();
+      setDraft(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not update group.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details className="group friend-groups">
+    <summary>Friend groups ({rel.groups.length})</summary>
+    <p className="small muted">Private lists for party and Tank invites. Saving a group sends no invitations.</p>
+    {error && <p role="alert" className="error">{error}</p>}
+    {draft ? <form className="stack" onSubmit={e => {
+      e.preventDefault();
+      void update(() => api.saveGroup({ id: draft.id || undefined, name: draft.name.trim(), members }));
+    }}>
+      <label>Group name<input required maxLength={60} value={draft.name}
+        onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
+      <small>Choose up to 50 friends</small>
+      {rel.friends.map(f => <label key={f.id} className="row">
+        <input type="checkbox" checked={members.includes(f.id)} disabled={members.length >= 50 && !members.includes(f.id)}
+          onChange={e => setDraft({ ...draft, members: e.target.checked ? [...members, f.id] : members.filter(id => id !== f.id) })} />
+        {f.displayName} (@{f.username})
+      </label>)}
+      <button disabled={busy || !draft.name.trim() || !members.length} className="primary small-btn">Save group</button>
+      <button disabled={busy} type="button" onClick={() => { setDraft(null); setError(''); }}>Cancel</button>
+      {draft.id && <button disabled={busy} type="button" className="link" onClick={() => {
+        if (confirm('Delete this group? Existing invitations will stay in place.')) void update(() => api.deleteGroup(draft.id));
+      }}>Delete group</button>}
+    </form> : <div className="stack">
+      {rel.groups.map(g => <button key={g.id} className="small-btn" onClick={() => setDraft(g)}>Edit {g.name} ({g.members.length})</button>)}
+      <button className="small-btn" onClick={() => setDraft({ id: '', name: '', members: [] })}>New group</button>
+    </div>}
+  </details>;
 }

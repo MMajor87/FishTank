@@ -38,6 +38,22 @@ Firefox without Widevine DRM. Netflix, Disney+ and Prime Video are unsupported.
    ownership if the group wants to keep watching. Idle and maximum lifetime limits
    still apply.
 
+### Friend groups
+
+On the home page, open **Friends** and expand **Friend groups**. Choose **New group**,
+name the list, select up to 50 friends and choose **Save group**. You can keep up to
+50 private groups on your account across devices. Saving a list sends no invitations.
+
+- When scheduling a party, choose **Add** beside a group to select its members.
+  You can combine groups and uncheck individual friends before saving the schedule.
+- In a live Tank, hosts and co-hosts can use their own groups under **Invite**.
+  Review the usernames and confirm to send. The list skips members already in the
+  Tank and friends shown as invited.
+
+Choose **Edit** to rename a group, change its members or delete it. Removing or
+blocking a friend removes them from your groups. Editing a group leaves existing
+invitations and scheduled guest lists unchanged.
+
 ### Tank presets and ownership
 
 Open **Tank settings and presets** under New Tank. Enter a Tank name, optionally set
@@ -79,6 +95,25 @@ Hosts and co-hosts can run one poll and one ready check at the same time from th
 - **Start ready check** shows who is ready, waiting or needs more time. Leaving the room clears your readiness. Playback stays under manual control.
 
 Polls and ready checks are temporary. Closing the Tank or restarting the server clears both.
+
+### Privacy shutter
+
+In a Tank using the [custom viewer](#viewer-diagnostics-optional), take browser control
+and select **Close shutter** at the top right. Stop any active recording first.
+**Wait for the viewer to confirm that the shutter is closed before typing.**
+If confirmation fails, keep sensitive information off screen.
+
+The viewer server stops sending audio and video to every other session, including
+admins and new arrivals. It also blocks screen previews, recording starts and
+control handoffs. The controller can keep using Firefox. Clear sensitive fields,
+dismiss password prompts and select **Resume sharing** when ready. Confirm to
+restore the stream. There is no automatic timeout. If the controlling session
+is lost and cannot reconnect, drain the Tank and open a new one.
+
+The shutter hides the live stream. Anyone who later controls Firefox may still
+access signed-in accounts. Avoid saving passwords or pasting secrets into a
+shared clipboard. Sign out before handing off control. The server operator
+still has access to the container.
 
 ### Theater mode and picture-in-picture
 
@@ -607,6 +642,12 @@ room panel still handles invitations, co-hosts, removals and recordings.
 Open **Connection** (signal bars on phones) at the lower right to sample round-trip time,
 video resolution, bitrate, cumulative packet loss and dropped frames every two seconds.
 The numbers stay in the viewer's browser. A dash means no measurement yet.
+
+The custom build compiles the Neko server and plugins from the pinned v3.2.0
+source revision in `viewer/Dockerfile` with FishTank's shutter changes. The first
+build needs GitHub and Go module downloads. Updating the Firefox base image does
+not update the pinned server. Review the patch and run `npm run test:turn` and
+`npm run test:containers` when changing that revision.
 
 This local tag skips the daily registry refresh. Repeat the build with `--pull` to
 pick up upstream patches. Remove the override and recreate both services to return

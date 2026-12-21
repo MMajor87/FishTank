@@ -740,13 +740,17 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
   const pending = new Set(detail.pendingInvitees ?? []);
   const candidates = (rel?.friends ?? []).filter((f) => !memberIds.has(f.id));
 
-  const invite = async (userId: string) => {
+  const [inviting, setInviting] = useState(false);
+  const invite = async (userIds: string[]) => {
+    setInviting(true);
     setError('');
     try {
-      await api.inviteToTank(tankId, [userId]);
-      onInvited();
+      await api.inviteToTank(tankId, userIds);
+      await onInvited();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not invite');
+    } finally {
+      setInviting(false);
     }
   };
 
@@ -798,6 +802,14 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
       </label>}
       <div className="group">
         <h3>Friends</h3>
+        {rel?.groups.map(g => {
+          const recipients = candidates.filter(f => g.members.includes(f.id) && !pending.has(f.id));
+          if (!recipients.length) return null;
+          return <button key={g.id} className="small-btn group-invite" disabled={inviting} onClick={() => {
+            const names = recipients.map(f => '@' + f.username).join(', ');
+            if (confirm(`Invite ${g.name} to this Tank?\n\n${names}`)) void invite(recipients.map(f => f.id));
+          }}>Invite {g.name} ({recipients.length})</button>;
+        })}
         {candidates.length === 0 ? (
           <p className="muted small">{rel && rel.friends.length === 0 ? 'Add friends on the home page first.' : 'All your friends are here.'}</p>
         ) : (
@@ -810,7 +822,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
                 {pending.has(f.id) ? (
                   <span className="muted small">Invited</span>
                 ) : (
-                  <button className="small-btn" onClick={() => invite(f.id)}>
+                  <button className="small-btn" disabled={inviting} onClick={() => invite([f.id])}>
                     Invite
                   </button>
                 )}

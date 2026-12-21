@@ -22,12 +22,13 @@ Delete any ideas that don't fit FishTank. The numbers in parentheses show the su
 - [x] **Theater mode (9).** Maximize the viewing area with collapsible controls.
 - [x] **In-app polls.** Vote on movies, episodes or activities.
 - [x] **Spinning wheel.** Enter a list of options and spin the wheel to select one at random. Synchronize the animation so everyone watching the Tank, including guests, sees the wheel spin and land on the same option at the same time.
+- [x] **Privacy shutter.** Let the current controller pause sharing while entering credentials and manually resume.
 - [x] **Ready check.** Let the host see who is ready before starting playback.
 
 ### Scheduling and social features
 
 - [ ] **Discord bot integration (10, later).** Keep webhook-only setup available. Explore account linking, interactive RSVPs, opt-in direct reminders, native Discord scheduled events and slash commands for scheduling or opening Tanks. Enforce FishTank permissions for each command and avoid duplicate webhook notifications.
-- [ ] **Friend groups.** Save groups for recurring invitations.
+- [x] **Friend groups.** Save groups for recurring invitations.
 
 ### Recordings
 

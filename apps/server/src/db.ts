@@ -260,6 +260,22 @@ const migrations: string[] = [
   `
   ALTER TABLE tank_members ADD COLUMN co_host INTEGER NOT NULL DEFAULT 0 CHECK (co_host IN (0, 1));
   `,
+  `
+  CREATE TABLE friend_groups (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(owner, name)
+  );
+  CREATE TABLE friend_group_members (
+    group_id TEXT NOT NULL REFERENCES friend_groups(id) ON DELETE CASCADE,
+    lo TEXT NOT NULL,
+    hi TEXT NOT NULL,
+    PRIMARY KEY(group_id, lo, hi),
+    FOREIGN KEY(lo, hi) REFERENCES friendships(user_low_id, user_high_id) ON DELETE CASCADE
+  );
+  CREATE INDEX group_friendship ON friend_group_members(lo, hi);
+  `,
 ];
 
 /** Small key/value store for server-generated secrets. */

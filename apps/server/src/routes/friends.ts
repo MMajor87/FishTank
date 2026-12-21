@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { requireUser, type RouteCtx } from '../app.ts';
 import { transaction } from '../db.ts';
@@ -25,7 +26,61 @@ export async function friendRoutes(app: FastifyInstance, { db, hub, tanks }: Rou
 
   app.get('/friends', async (req) => {
     const me = req.user!.id;
-    return listRelations(db, me, (id) => hub.isOnline(id), (id) => tanks.watchingFor(me, id));
+    const groups = db.prepare(`
+      SELECT g.id, g.name, json_group_array(CASE WHEN m.lo = g.owner THEN m.hi ELSE m.lo END)
+        FILTER (WHERE m.lo IS NOT NULL) AS members
+      FROM friend_groups g LEFT JOIN friend_group_members m ON g.id = m.group_id
+      WHERE g.owner = ? GROUP BY g.id ORDER BY g.name`).all(me);
+    return {
+      ...listRelations(db, me, (id) => hub.isOnline(id), (id) => tanks.watchingFor(me, id)),
+      groups: groups.map(g => ({ id: g.id, name: g.name, members: JSON.parse(String(g.members)) })),
+    };
+  });
+
+  app.post<{ Body: { id?: string; name: string; members: string[] } }>('/friends/groups', {
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['name', 'members'],
+      properties: {
+        id: { type: 'string', pattern: UUID },
+        name: { type: 'string', minLength: 1, maxLength: 60 },
+        members: { type: 'array', uniqueItems: true, minItems: 1, maxItems: 50, items: { type: 'string', pattern: UUID } },
+      },
+    } },
+  }, async (req, reply) => {
+    const me = req.user!.id;
+    const { id, members } = req.body;
+    const name = req.body.name.trim();
+    if (!name) return reply.code(400).send({ error: 'Enter a group name' });
+    const groups = db.prepare('SELECT id, name FROM friend_groups WHERE owner = ?').all(me);
+    if (id && !groups.some(g => g.id === id)) return reply.code(404).send({ error: 'Group not found' });
+    if (!id && groups.length >= 50) return reply.code(409).send({ error: 'You can save up to 50 groups' });
+    if (groups.some(g => g.id !== id && String(g.name).toLowerCase() === name.toLowerCase())) {
+      return reply.code(409).send({ error: 'You already have a group with that name' });
+    }
+    if (members.some(uid => getFriendship(db, me, uid)?.status !== 'accepted')) {
+      return reply.code(400).send({ error: 'Choose current friends only' });
+    }
+    const groupId = id ?? randomUUID();
+    transaction(db, () => {
+      if (id) {
+        db.prepare('UPDATE friend_groups SET name = ? WHERE id = ?').run(name, id);
+        db.prepare('DELETE FROM friend_group_members WHERE group_id = ?').run(id);
+      } else {
+        db.prepare('INSERT INTO friend_groups (id, owner, name) VALUES (?, ?, ?)').run(groupId, me, name);
+      }
+      const add = db.prepare('INSERT INTO friend_group_members (group_id, lo, hi) VALUES (?, ?, ?)');
+      for (const uid of members) add.run(groupId, ...pair(me, uid));
+    });
+    changed(me);
+    return { id: groupId };
+  });
+
+  app.delete<{ Params: { id: string } }>('/friends/groups/:id', async (req, reply) => {
+    const me = req.user!.id;
+    const result = db.prepare('DELETE FROM friend_groups WHERE id = ? AND owner = ?').run(req.params.id, me);
+    if (!result.changes) return reply.code(404).send({ error: 'Group not found' });
+    changed(me);
+    return { ok: true };
   });
 
   // Send a request by username. If they already asked you, this accepts it instead.
