@@ -1,41 +1,127 @@
-# 🐟 FishTank
+# FishTank
 
-A self-hosted watch-party service for small groups of friends. Each **Tank** is a throwaway
-web browser running in its own Docker container and streamed to everyone in the room over
-WebRTC (via [Neko](https://github.com/m1k1o/neko)). Load YouTube, Twitch, Jellyfin, Plex or
-any other non-DRM site in it and watch together in sync. When the Tank closes, the
-container is deleted with everything in it: cookies, logins and history.
+FishTank is a self-hosted watch party app for friends. Open a **Tank**, load a video in
+its shared Firefox browser, and invite the group. Everyone sees the same playback over
+WebRTC, so one person can pause, seek or switch videos for the whole room.
 
-- **Invite-only.** Permanent accounts need a `FISH-` sign-up code from an existing member.
-  Rooms are never listed publicly.
-- **Two ways in.** Invite friends directly, with a live notification, or share a `TANK-` link.
-  People without an account join from the link as temporary, watch-only guests.
-- **Friends.** Friend requests, blocking, online and "in a Tank" status, and one-click
-  drop-in to friends' Tanks (the host can turn this off per Tank).
-- **Disposable rooms.** Tanks start in about 3 seconds and close when the host drains them,
-  after an idle timeout or after a maximum lifetime.
-- **Hardened for the internet.** argon2id passwords, optional TOTP 2FA, rate limits, CSRF
-  protection, a separate origin for Tank browsers, an allowlisting Docker API gate, and an
-  egress firewall that keeps Tanks off your LAN.
-- **Admin dashboard.** Live Tanks with CPU and memory use, account management and an invite log.
+Each Tank runs in its own disposable Docker container using [Neko](https://github.com/m1k1o/neko).
+Closing it removes the browser history, cookies and logins. Saved recordings have their
+own [access and retention settings](#recording-optional).
 
-> **Not supported:** Netflix, Disney+, Prime Video and other Widevine DRM services do not play
-> in containerized browsers.
+**What can we watch?** Try YouTube, Twitch, Jellyfin, Plex or other sources that work in
+Firefox without Widevine DRM. Netflix, Disney+ and Prime Video are unsupported.
 
----
+| I want to... | Start here |
+| --- | --- |
+| Join or host a session | [Using a Tank](#using-a-tank) |
+| Plan a watch party | [Schedules, reminders and Discord webhooks](#watch-parties-and-discord-webhooks) |
+| Try the account and admin screens locally | [Quick start](#quick-start-local-trial) |
+| Host Tanks for friends | [Requirements](#requirements) and [production setup](#production-setup) |
+| Configure streaming | [Custom viewer](#viewer-diagnostics-optional), [adaptive quality](#adaptive-live-video), [NVIDIA encoding](#nvidia-hardware-encoding-optional) and [TURN](#optional-turn-relay) |
+| Record or save clips | [Recording setup and permissions](#recording-optional) |
+| Maintain a server | [Configuration](#configuration-reference), [updates](#updating), [backups](#backups) and [troubleshooting](#troubleshooting) |
+| Explore the code | [Architecture](#how-it-works), [security model](#security-model), [development](#development) and [project layout](#project-layout) |
 
-## Contents
+## Using a Tank
 
-1. [How it works](#how-it-works)
-2. [Requirements](#requirements)
-3. [Quick start (local trial)](#quick-start-local-trial)
-4. [Production setup](#production-setup)
-5. [Configuration reference](#configuration-reference)
-6. [Operations](#operations)
-7. [Security model](#security-model)
-8. [Development](#development)
-9. [Troubleshooting](#troubleshooting)
-10. [Project layout](#project-layout)
+1. **Join the group.** Use a `FISH-` sign-up code to create a permanent account.
+   A `TANK-` link lets someone without an account join one room as a temporary guest.
+   Guests can watch, vote and answer ready checks. They cannot control Firefox.
+2. **Open a room.** Choose **New Tank** for an immediate session or **Schedule party**
+   to invite friends for later. Scheduled parties support weekly dates, reminders and
+   automatic opening. Discord announcements are optional.
+3. **Invite friends.** Send a direct invitation or share a Tank link. Friends can
+   also join from your status when you enable drop-in for the room.
+4. **Choose what to watch.** Run a poll for a group vote or open the spinning wheel
+   for a random pick. Start a ready check before pressing play.
+5. **Finish the session.** Drain the Tank to close it for everyone, or transfer
+   ownership if the group wants to keep watching. Idle and maximum lifetime limits
+   still apply.
+
+### Tank presets and ownership
+
+Open **Tank settings and presets** under New Tank. Enter a Tank name, optionally set
+an HTTP or HTTPS starting address, choose a resolution and frame rate, and set friend
+drop-in. Choose **Save preset** to remember these settings on this browser for this
+account. Selecting a preset fills the form. **New Tank** starts the session. The
+server rejects settings above `TANK_SCREEN`. Local presets survive draining a Tank
+and signing out. Avoid putting sensitive links in them and use **Forget** to remove one.
+
+Under **In this Tank**, the host can choose **Make co-host** beside a signed-in
+member. Co-hosts can invite their own friends, manage polls and ready checks, and
+remove regular viewers, including temporary guests. They cannot remove the host or other co-hosts. The role grants
+no additional browser, recording, invite-link or Discord privileges. The host
+keeps control of drop-in settings, ownership and co-host assignments.
+
+Choose **Revoke co-host** to remove those permissions without interrupting
+playback. Leaving the Tank clears that member's assignment. Transferring ownership
+clears all co-host assignments. Invitations already sent remain valid. The admin
+activity log records assignments, revocations and removals.
+
+The host can choose **Make host** beside another account in an open Tank. Temporary
+guests and members at their hosting limit are ineligible. Both accounts reconnect to
+Neko with new permissions. The browser, recording, expiry time and existing invitations
+stay in place. Friend drop-in turns off until the new host enables it. Legacy Tanks
+with shared passwords must be drained and recreated before using this feature.
+
+### Spinning wheel
+
+Open **Spinning wheel** from the shared Firefox start page or bookmarks bar.
+Whoever controls Firefox can enter 2 to 12 distinct choices, one per line, and
+select **Spin the wheel**. Everyone watches the same spin through the Tank stream.
+The page works offline and displays the winner until you edit the list or spin again.
+
+### Polls and ready checks
+
+Hosts and co-hosts can run one poll and one ready check at the same time from the room panel. Everyone watching, including guests, can respond.
+
+- **New poll** accepts two to six choices. Viewers can change their vote until the poll closes. Everyone sees live totals and their own choice. Final totals stay visible until the next poll.
+- **Start ready check** shows who is ready, waiting or needs more time. Leaving the room clears your readiness. Playback stays under manual control.
+
+Polls and ready checks are temporary. Closing the Tank or restarting the server clears both.
+
+### Theater mode and picture-in-picture
+
+Use **Theater mode** beside the room panel toggle to fill the browser window
+with the Tank. The recording badge stays visible. Press Escape or choose
+**Exit theater mode** at the top to restore your previous panel layout.
+
+With the [custom viewer](#viewer-diagnostics-optional) and a supported browser,
+choose **Picture-in-Picture** in the viewer's lower
+right corner to float video above other applications. Keep the Tank tab open.
+Use **Return video to Tank** or the floating window's close control to return.
+The floating window shows only the video. Room controls and recording status
+stay in the FishTank tab.
+
+## Quick start (local trial)
+
+Install Docker with Compose v2 first. This runs the app, accounts, friends and admin UI on your own machine without a domain.
+**Tanks need the reverse-proxy setup in [Production setup](#production-setup)**, because they
+are served from a separate origin through Caddy.
+
+```sh
+git clone https://github.com/MMajor87/FishTank.git
+cd FishTank
+cp .env.example .env
+```
+
+Edit `.env` for local HTTP:
+
+```ini
+APP_ORIGIN=http://localhost:3080
+COOKIE_SECURE=false
+```
+
+Start it and get the first admin code:
+
+```sh
+docker compose up -d --build
+docker logs fishtank-app        # look for "No accounts exist yet ... one-time code"
+```
+
+Open <http://localhost:3080>, choose **Create account**, and use that code as the
+**Sign-up code**. The first account becomes the admin. The bootstrap code is valid for 24
+hours and is printed again (as a new code) on every restart until an account exists.
 
 ---
 
@@ -93,7 +179,7 @@ A fuller design write-up, including past security reviews, is in [docs/PLAN.md](
   The egress firewall uses `iptables-nft` inside the Docker host, which is what Docker
   Desktop's VM and most current Linux distributions use. See [Troubleshooting](#troubleshooting)
   if your host uses legacy iptables.
-- **CPU.** Each Tank encodes video in software (VP8). Budget about **6 CPU threads and 3 GB RAM
+- **CPU.** The default viewer uses software VP8 encoding. Budget about **6 CPU threads and 3 GB RAM
   per Tank** at 720p30; 2 CPUs gave choppy video and dropped audio in testing. A 16-thread
   machine runs 2–3 Tanks comfortably.
 - **A public IPv4 address** (not CGNAT) or another way to receive inbound UDP. WebRTC media goes
@@ -103,37 +189,6 @@ A fuller design write-up, including past security reviews, is in [docs/PLAN.md](
 - **Caddy v2 running in Docker** (or another reverse proxy that supports `forward_auth`-style
   subrequests and WebSockets, which you'd configure yourself).
 - For development only: Node.js 24+.
-
----
-
-## Quick start (local trial)
-
-This runs the app, accounts, friends and admin UI on your own machine without a domain.
-**Tanks need the reverse-proxy setup in [Production setup](#production-setup)**, because they
-are served from a separate origin through Caddy.
-
-```sh
-git clone <this repo> fishtank && cd fishtank
-cp .env.example .env
-```
-
-Edit `.env` for local HTTP:
-
-```ini
-APP_ORIGIN=http://localhost:3080
-COOKIE_SECURE=false
-```
-
-Start it and get the first admin code:
-
-```sh
-docker compose up -d --build
-docker logs fishtank-app        # look for "No accounts exist yet ... one-time code"
-```
-
-Open <http://localhost:3080>, choose **Create account**, and use that code as the
-**Sign-up code**. The first account becomes the admin. The bootstrap code is valid for 24
-hours and is printed again (as a new code) on every restart until an account exists.
 
 ---
 
@@ -320,21 +375,6 @@ recreated:
 docker compose up -d app docker-gate egress
 ```
 
-### Tank presets and ownership
-
-Open **Tank settings and presets** under New Tank. Enter a Tank name, optionally set
-an HTTP or HTTPS starting address, choose a resolution and frame rate, and set friend
-drop-in. Choose **Save preset** to remember these settings on this browser for this
-account. Selecting a preset fills the form. **New Tank** starts the session. The
-server rejects settings above `TANK_SCREEN`. Local presets survive draining a Tank
-and signing out. Avoid putting sensitive links in them and use **Forget** to remove one.
-
-The host can choose **Make host** beside another account in an open Tank. Temporary
-guests and members at their hosting limit are ineligible. Both accounts reconnect to
-Neko with new permissions. The browser, recording, expiry time and existing invitations
-stay in place. Friend drop-in turns off until the new host enables it. Legacy Tanks
-with shared passwords must be drained and recreated before using this feature.
-
 ### Watch parties and Discord webhooks
 
 Choose **Schedule party** on the home page. Enter the date in your browser's local time
@@ -381,6 +421,13 @@ Use **Active links** to revoke it. Revoking a link does not remove people alread
 Schedules and queued deliveries survive server restarts. Temporary webhook failures
 retry up to four times. A delivery can appear twice if Discord accepted the post but
 the confirmation was lost. FishTank does not need a bot or a public Discord callback.
+
+## Streaming and recording
+
+The default Firefox image supports shared browsing, the spinning wheel and FishTank
+room controls. Build the [custom viewer](#viewer-diagnostics-optional) for compact
+controls, picture-in-picture, connection statistics and adaptive video. NVIDIA
+encoding and recording each require additional setup.
 
 ### Optional TURN relay
 
@@ -446,7 +493,7 @@ instructions below. Rebuild the app too. Changes take effect for new Tanks.
 Set `TANK_ADAPTIVE=false` in `.env` and recreate the app to use fixed quality.
 The stock Firefox image keeps its existing settings.
 
-In an adaptive Tank, open **Connection ? Quality** to choose **Auto**, **High**,
+In an adaptive Tank, open **Connection > Quality** to choose **Auto**, **High**,
 **Medium** or **Low**. Auto shows the current level and adjusts to your connection.
 A fixed selection applies only to your viewer and lasts until you change it or
 reload the page. Choose Auto again to resume adaptation. Fixed-quality Tanks
@@ -551,8 +598,13 @@ External applications can still consume sessions after the startup check.
 
 Build the local Firefox variant with `docker build --pull -t localhost/fishtank-viewer:dev viewer`.
 Set `TANK_IMAGE=localhost/fishtank-viewer:dev` in `.env` and run
-`docker compose up -d --build docker-gate app` during maintenance. New Tanks have a
-**Connection** disclosure near the upper right. Open it to sample round-trip time,
+`docker compose up -d --build docker-gate app` during maintenance. New Tanks start in compact view.
+The bottom bar keeps playback, volume and available browser controls. Choose
+**More tools** (menu icon on phones) for Neko's full member list, control handoff,
+room locks and settings. **Compact view** returns to the same stream. FishTank's
+room panel still handles invitations, co-hosts, removals and recordings.
+
+Open **Connection** (signal bars on phones) at the lower right to sample round-trip time,
 video resolution, bitrate, cumulative packet loss and dropped frames every two seconds.
 The numbers stay in the viewer's browser. A dash means no measurement yet.
 
@@ -671,8 +723,16 @@ If recording is enabled, check the recorder too. After changing the MediaMTX ima
 that only RTMP (1935) and playback (9996) are enabled, then record a short Tank session
 and try seeking in the saved video.
 
-Database migrations run automatically on startup. The Neko image is re-pulled on startup and
-daily, so new Tanks get Firefox security updates.
+Database migrations run automatically on startup. FishTank refreshes the stock Neko
+image on startup and daily. If you use `localhost/fishtank-viewer:dev`, rebuild it
+after pulling changes to `viewer/` and periodically for upstream Firefox updates.
+
+```sh
+docker build --pull -t localhost/fishtank-viewer:dev viewer
+```
+
+Open a new Tank to check viewer changes and Firefox bookmarks. Existing Tanks keep
+their current browser image and start page until they close.
 
 ### Backups
 
@@ -861,12 +921,14 @@ CPU on the Admin page.
 apps/
   server/            Fastify API, orchestrator, SQLite (src/), tests (test/)
   web/               React + Vite UI
+viewer/              Custom Firefox image, compact controls and video encoders
+e2e/                 Browser, recording, network and GPU integration tests
 docker-gate/         Allowlisting Docker API proxy + policy tests
 egress/              Tank egress firewall (iptables)
 caddy/               Example Caddy site blocks
 spike/               Standalone Neko test room
 docs/PLAN.md         Design notes, roadmap and security reviews
-docker-compose.yml   app + docker-gate + egress, networks, data volume
+docker-compose.yml   Core services, optional recorder and GPU monitor, networks and storage
 Dockerfile           App image (builds the web UI, runs the server)
 .env.example         Configuration template
 ```

@@ -3,6 +3,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import Docker from 'dockerode';
 import { screenFps, type TankConfig } from './config.ts';
+import { readFileSync } from 'node:fs';
 import { START_PAGE_PATH, firefoxUserJs, startPageHtml, withFishTankPolicies } from './startpage.ts';
 import { tarFiles, untarFirstFile } from './tar.ts';
 
@@ -304,7 +305,8 @@ export class DockerOrchestrator implements Orchestrator {
     const current = untarFirstFile(Buffer.concat(chunks));
     const base = current ? JSON.parse(current.toString('utf8')) : {};
     // With recording on, a Recordings tile opens the Tank-side page of recordings shared to this Tank.
-    const tiles = this.cfg.recordingsUrl ? [...this.cfg.startTiles, { title: 'Recordings', url: this.cfg.recordingsUrl }] : this.cfg.startTiles;
+    const tiles = [...this.cfg.startTiles, { title: 'Spinning wheel', url: 'file:///opt/fishtank/wheel.html' }];
+    if (this.cfg.recordingsUrl) tiles.push({ title: 'Recordings', url: this.cfg.recordingsUrl });
     const policies = Buffer.from(JSON.stringify(withFishTankPolicies(base, tiles, this.cfg.trustedSites, this.cfg.recordingsUrl ? [new URL(this.cfg.recordingsUrl).origin] : [], startUrl), null, 2));
     const page = Buffer.from(startPageHtml(tankName, tiles));
 
@@ -313,6 +315,7 @@ export class DockerOrchestrator implements Orchestrator {
         { name: FIREFOX_POLICIES.slice(1), data: policies },
         { name: 'opt/fishtank', dir: true },
         { name: START_PAGE_PATH.slice(1), data: page },
+        { name: 'opt/fishtank/wheel.html', data: readFileSync(new URL('./wheel.html', import.meta.url)) },
         // SponsorBlock opens a welcome tab on first install unless its storage says it was
         // already installed. Firefox imports this legacy storage file on the extension's first run.
         ...(this.cfg.webglGpu

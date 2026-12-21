@@ -257,6 +257,9 @@ const migrations: string[] = [
   );
   CREATE INDEX party_due ON party_jobs(due);
   `,
+  `
+  ALTER TABLE tank_members ADD COLUMN co_host INTEGER NOT NULL DEFAULT 0 CHECK (co_host IN (0, 1));
+  `,
 ];
 
 /** Small key/value store for server-generated secrets. */

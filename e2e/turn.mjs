@@ -31,8 +31,8 @@ try {
   })(randomUUID(), Date.now() + 120000);
   // No published Tank UDP port. Only coturn can reach the ICE candidate.
   const cid = start('--ip', '10.247.83.3', '-p', '127.0.0.1::8080',
-    '-e', 'NEKO_SESSION_COOKIE_ENABLED=true', '-e', 'NEKO_MEMBER_MULTIUSER_USER_PASSWORD=' + pass,
-    '-e', 'NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD=' + randomUUID(),
+    '-e', 'NEKO_SESSION_COOKIE_ENABLED=true', '-e', 'NEKO_MEMBER_MULTIUSER_USER_PASSWORD=' + randomUUID(),
+    '-e', 'NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD=' + pass,
     '-e', 'NEKO_WEBRTC_NAT1TO1=10.247.83.3', '-e', 'NEKO_WEBRTC_UDPMUX=59484',
     '-e', 'NEKO_WEBRTC_ICELITE=1', '-e', 'NEKO_WEBRTC_ICESERVERS_FRONTEND=' + JSON.stringify([server]),
     '-e', 'NEKO_DESKTOP_SCREEN=1280x720@30', '-e', 'NEKO_MAX_FPS=30', '-e', 'FT_ADAPTIVE=1', image);
@@ -67,6 +67,34 @@ try {
   }, null, { timeout: 35000 });
   await page.getByText('Connection', { exact: true }).first().click();
   await page.getByText(/Route\s+TURN \(TCP\)/).first().waitFor({ timeout: 8000 });
+  await page.getByText('Connection', { exact: true }).first().click();
+  await page.evaluate(() => { window.originalPeer = window.pc; });
+  if (await page.evaluate(() => document.pictureInPictureEnabled)) {
+    await page.getByRole('button', { name: 'Picture-in-Picture', exact: true }).click({ timeout: 5000 });
+    await page.waitForFunction(() => !!document.pictureInPictureElement, null, { timeout: 5000 });
+    await page.getByRole('button', { name: 'Return video to Tank' }).click({ timeout: 5000 });
+    await page.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 5000 });
+    console.log('Picture-in-picture opened and returned to the Tank.');
+  }
+  const header = page.getByTestId('header');
+  const member = page.getByTestId('member').first();
+  assert.ok(await header.isHidden() && await member.isHidden());
+  assert.ok(await page.getByTestId('mute').isVisible());
+  await page.getByRole('button', { name: 'More tools' }).click();
+  assert.ok(await header.isVisible() && await member.isVisible());
+  assert.ok(await page.getByTestId('lock-control').isVisible());
+  await page.getByRole('button', { name: 'Compact view' }).click();
+  for (const width of [320, 360, 480, 500, 768, 1080]) {
+    await page.setViewportSize({ width, height: 500 });
+    const tools = await page.getByRole('button', { name: 'More tools' }).boundingBox();
+    const audio = await page.getByRole('slider', { name: 'Volume' }).boundingBox();
+    const connection = await page.locator('summary[title="Connection"]').boundingBox();
+    const controls = await page.getByTestId('room-bar').locator('ul').filter({ has: page.getByTestId('mute') }).boundingBox();
+    assert.ok(tools.x + tools.width <= controls.x && audio.x + audio.width <= connection.x, 'Overlapping controls at ' + width);
+    assert.ok(await header.isHidden() && await member.isHidden());
+  }
+  assert.ok(await page.evaluate(() => window.originalPeer === window.pc && window.pc.connectionState === 'connected'));
+  console.log('Compact controls and full tools share one peer at desktop and mobile widths.');
   console.log('Browser decoded video over an authenticated TCP TURN relay.');
 } finally {
   await browser?.close();

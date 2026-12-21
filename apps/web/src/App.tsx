@@ -15,6 +15,7 @@ const GUEST_ENDED: Record<string, string> = {
   left: 'You left the Tank.',
   disconnected: 'You were away for a couple of minutes.',
   'removed by host': 'The host removed you.',
+  'removed by co-host': 'A co-host removed you.',
   'Tank drained': 'The Tank was drained.',
   'disabled by an admin': 'An admin ended your guest pass.',
 };

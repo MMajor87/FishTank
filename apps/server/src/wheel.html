@@ -1,0 +1,102 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spinning wheel | FishTank</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; min-height:100vh; display:grid; place-items:center; background:radial-gradient(ellipse at 70% 50%,#114457,#061423 70%); color:#efffff; font:18px system-ui }
+main { display:grid; grid-template-columns:2fr 3fr; gap:6vw; align-items:center; width:min(92vw,1120px); padding:24px 0 }
+h1 { margin:8px 0 22px; font-size:clamp(28px,4vw,48px) }
+small { color:#74efcd; font-weight:bold; letter-spacing:.18em }
+textarea,button { display:block; width:100%; padding:16px; border-radius:14px; font:inherit }
+textarea { margin:12px 0; color:white; background:#061422; border:1px solid #437084; resize:vertical; line-height:1.5 }
+button { background:#74efcd; color:#062432; border:none; font-weight:bold; cursor:pointer }
+button:disabled { opacity:.55 }
+figure { margin:0; text-align:center; min-width:0 }
+.disc { position:relative; width:min(100%,68vh); margin:20px auto }
+canvas { width:100%; display:block; border-radius:50%; border:7px solid #efffff; box-shadow:0 14px 50px #0006 }
+.disc::after { content:''; position:absolute; top:-16px; left:calc(50% - 21px); border:21px solid transparent; border-top:46px solid white; filter:drop-shadow(0 4px 3px #0007) }
+output { display:block; min-height:2em; font-size:clamp(22px,3vw,36px); font-weight:bold; overflow-wrap:anywhere }
+@media(max-width:680px) { main { grid-template-columns:1fr } textarea { height:120px } }
+</style>
+<main>
+<section>
+  <small>FISHTANK</small>
+  <h1>Spinning wheel</h1>
+  <label for="choices">Enter 2 to 12 choices, one per line</label>
+  <textarea id="choices" rows="7" placeholder="Comedy&#10;Adventure&#10;Mystery"></textarea>
+  <button disabled>Spin the wheel</button>
+</section>
+<figure>
+  <div class="disc"><canvas width="1000" height="1000" aria-hidden="true"></canvas></div>
+  <output aria-live="polite"></output>
+</figure>
+</main>
+<script>
+const input = document.querySelector('textarea');
+const spin = document.querySelector('button');
+const result = document.querySelector('output');
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d');
+const colors = ['#75efce','#89afff','#ffc278','#f4a8d7','#b8a4ff','#e5ef84'];
+let options = [];
+let rotation = 0;
+
+function preview() {
+  options = input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const unique = new Set(options.map(s => s.toLowerCase()));
+  spin.disabled = options.length < 2 || options.length > 12 || unique.size !== options.length;
+  result.textContent = options.length > 12 ? 'Use up to 12 choices' :
+    unique.size !== options.length ? 'Remove duplicate choices' : '';
+  const labels = options.length >= 2 ? options.slice(0,12) : ['1','2','3','4','5','6'];
+  rotation = 0;
+  canvas.style.transform = 'none';
+  const arc = 2 * Math.PI / labels.length;
+  ctx.setTransform(1,0,0,1,500,500);
+  ctx.clearRect(-500,-500,1000,1000);
+  ctx.rotate(-Math.PI / 2);
+  ctx.font = 'bold 46px system-ui';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const [i,label] of labels.entries()) {
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.arc(0,0,500,0,arc);
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fill();
+    ctx.rotate(arc / 2);
+    ctx.fillStyle = '#072334';
+    const chars = Array.from(label);
+    ctx.fillText(chars.length > 18 ? chars.slice(0,17).join('') + '…' : label,455,0,330);
+    ctx.rotate(arc / 2);
+  }
+  ctx.beginPath();
+  ctx.arc(0,0,68,0,2*Math.PI);
+  ctx.fillStyle = '#092439';
+  ctx.fill();
+  ctx.lineWidth = 9;
+  ctx.strokeStyle = 'white';
+  ctx.stroke();
+}
+
+spin.onclick = async () => {
+  spin.disabled = input.disabled = true;
+  result.textContent = 'Spinning…';
+  const winner = Math.floor(Math.random() * options.length);
+  const target = 360 - (winner + .5) * 360 / options.length;
+  const animation = canvas.animate([
+    { transform: 'rotate(' + rotation + 'deg)' },
+    { transform: 'rotate(' + (1800 + target) + 'deg)' }
+  ], { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 4300,
+       easing:'cubic-bezier(.12,.54,.18,1)' });
+  await animation.finished;
+  rotation = target;
+  canvas.style.transform = 'rotate(' + target + 'deg)';
+  result.textContent = 'Winner: ' + options[winner];
+  spin.disabled = input.disabled = false;
+};
+input.oninput = preview;
+preview();
+</script>
+</html>

@@ -47,6 +47,19 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     },
   );
 
+  app.put<IdParams & { Body: { userId: string; enabled: boolean } }>(
+    '/tanks/:id/co-host',
+    { schema: { params: idParams, body: { type: 'object', required: ['userId', 'enabled'], additionalProperties: false,
+      properties: { userId: { type: 'string', pattern: UUID }, enabled: { type: 'boolean' } } } } },
+    async req => {
+      const { userId, enabled } = req.body;
+      memberOf(req.params.id, req.user!.id);
+      tanks.setCoHost(req.params.id, req.user!.id, userId, enabled);
+      recordActivity(db, req.user!.username, enabled ? 'Assigned co-host' : 'Revoked co-host', `${req.params.id} / ${userId}`);
+      return { ok: true };
+    },
+  );
+
   app.patch<IdParams & { Body: { friendsCanJoin: boolean } }>(
     '/tanks/:id',
     {
@@ -95,6 +108,7 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
 
     // Only a one-time ticket: the Tank origin exchanges it for cookies and signs the person in
     // to Neko from the server, so no password is ever in this URL.
+    const coHost = tanks.isCoHost(tank.id, me.id);
     let embedUrl: string | null = null;
     if (tank.status === 'open' && tanks.credentialsFor(tank.id)) {
       embedUrl = `${config.tanks.origin}${tankPathPrefix(tank.id)}/?${new URLSearchParams({ ticket: tanks.issueTicket(tank.id, me.id) })}`;
@@ -110,15 +124,49 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
         idleMinutes: config.tanks.idleMinutes,
         friendsCanJoin: !!tank.friends_can_join,
       },
-      role,
+      role, coHost,
+      ...tanks.participation(tank.id, me.id),
       canAnnounce: role === 'host' && app.parties.canPost(me.role),
       members: tanks.members(tank.id),
-      pendingInvitees: role === 'host' ? tanks.pendingInviteeIds(tank.id) : [],
+      pendingInvitees: role === 'host' || coHost ? tanks.pendingInviteeIds(tank.id, coHost ? me.id : undefined) : [],
       // null when recording is off. Everyone in the Tank sees when it's being recorded.
       recording: recordings.tankInfo(tank.id, me),
       embedUrl,
     };
   });
+
+  app.post<IdParams & { Body: { kind: 'poll' | 'ready'; endId?: string; question?: string; options?: string[] } }>(
+    '/tanks/:id/round', {
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      schema: { params: idParams, body: {
+        type: 'object', required: ['kind'], additionalProperties: false,
+        properties: {
+          kind: { type: 'string', enum: ['poll', 'ready'] }, endId: { type: 'string', pattern: UUID },
+          question: { type: 'string', maxLength: 160 },
+          options: { type: 'array', minItems: 2, maxItems: 6, items: { type: 'string', maxLength: 80 } },
+        },
+      } },
+    }, async req => {
+      memberOf(req.params.id, req.user!.id);
+      const { kind, endId, question, options } = req.body;
+      tanks.manageRound(req.params.id, req.user!.id, kind, endId, question, options);
+      return { ok: true };
+    },
+  );
+
+  app.post<IdParams & { Body: { round: string; answer: boolean | number } }>(
+    '/tanks/:id/response', {
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+      schema: { params: idParams, body: {
+        type: 'object', required: ['round', 'answer'], additionalProperties: false,
+        properties: { round: { type: 'string', pattern: UUID }, answer: { enum: [true, false, 0, 1, 2, 3, 4, 5] } },
+      } },
+    }, async req => {
+      const { round, answer } = req.body;
+      tanks.respondToRound(req.params.id, req.user!.id, round, answer);
+      return { ok: true };
+    },
+  );
 
   app.delete<IdParams>('/tanks/:id', { schema: { params: idParams } }, async (req) => {
     const me = req.user!;
@@ -220,6 +268,7 @@ export async function tankRoutes(app: FastifyInstance, { config, tanks, recordin
     async (req) => {
       memberOf(req.params.id, req.user!.id);
       await tanks.removeMember(req.params.id, req.user!.id, req.params.userId);
+      recordActivity(db, req.user!.username, 'Removed Tank member', `${req.params.id} / ${req.params.userId}`);
       return { ok: true };
     },
   );

@@ -71,6 +71,11 @@ export class TankService {
   /** Neko passwords per live Tank (memory only; recoverable from the container's env). */
   private creds = new Map<string, TankCredentials>();
   /** tankId → userId → number of open tabs viewing it. */
+  // Live room interactions share the lifetime of the Tank. Keep only the latest round.
+  private polls = new Map<string, {
+    id: string; question: string; options: string[]; votes: Map<string, number>; final?: number[];
+  }>();
+  private checks = new Map<string, { id: string; answers: Map<string, boolean> }>();
   private viewers = new Map<string, Map<string, number>>();
   /** Tanks whose container is being created right now (reconcile must not touch them). */
   private starting = new Set<string>();
@@ -111,6 +116,91 @@ export class TankService {
       | { role: TankRole }
       | undefined;
     return r?.role ?? null;
+  }
+
+  isCoHost(tankId: string, userId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM tank_members WHERE tank_id=? AND user_id=? AND co_host=1').get(tankId, userId);
+  }
+
+  setCoHost(tankId: string, ownerId: string, userId: string, enabled: boolean): void {
+    const tank = this.requireLive(tankId);
+    if (tank.host_id !== ownerId) throw new TankError('Only the host can assign co-hosts', 403);
+    if (tank.status !== 'open' || this.transfers.has(tankId)) throw new TankError('Tank is not ready', 409);
+    const result = this.db.prepare(`UPDATE tank_members SET co_host=?
+      WHERE tank_id=? AND user_id=? AND role='guest'
+        AND EXISTS (SELECT 1 FROM users WHERE id=? AND disabled=0 AND guest_tank_id IS NULL)`)
+      .run(Number(enabled), tankId, userId, userId);
+    if (!result.changes) throw new TankError('Choose another account in this Tank', 400);
+    this.notify(tankId, { type: 'tank.updated', tankId });
+  }
+
+  participation(tankId: string, userId: string) {
+    const poll = this.polls.get(tankId);
+    const check = this.checks.get(tankId);
+    return {
+      poll: poll ? {
+        id: poll.id, question: poll.question, options: poll.options,
+        counts: poll.final ?? this.voteCounts(tankId), closed: !!poll.final, choice: poll.votes.get(userId) ?? null,
+      } : null,
+      readyCheck: check ? { id: check.id, answers: Object.fromEntries(check.answers) } : null,
+    };
+  }
+
+  private voteCounts(tankId: string) {
+    const poll = this.polls.get(tankId)!;
+    const counts = poll.options.map(() => 0);
+    for (const choice of poll.votes.values()) counts[choice]++;
+    return counts;
+  }
+
+  manageRound(tankId: string, actor: string, kind: 'poll' | 'ready', endId?: string, question?: string, options?: string[]) {
+    const tank = this.requireLive(tankId);
+    if (tank.host_id !== actor && !this.isCoHost(tankId, actor)) throw new TankError('Hosts and co-hosts only', 403);
+    if (tank.status !== 'open') throw new TankError('The Tank must be open', 409);
+    const current = this.polls.get(tankId);
+    if (kind === 'poll') {
+      if (endId) {
+        if (!current || current.id !== endId || current.final) throw new TankError('This poll has ended', 409);
+        current.final = this.voteCounts(tankId);
+      } else {
+        if (current && !current.final) throw new TankError('Close the current poll first', 409);
+        const choices = options?.map(s => s.trim());
+        if (!question?.trim() || !choices || choices.length < 2 || choices.some(s => !s) ||
+            new Set(choices.map(s => s.toLowerCase())).size !== choices.length) {
+          throw new TankError('Enter a question and at least two distinct choices', 400);
+        }
+        this.polls.set(tankId, { id: randomUUID(), question: question.trim(), options: choices, votes: new Map() });
+      }
+    } else if (endId) {
+      if (this.checks.get(tankId)?.id !== endId) throw new TankError('This ready check has ended', 409);
+      this.checks.delete(tankId);
+    } else {
+      if (this.checks.has(tankId)) throw new TankError('A ready check is already open', 409);
+      this.checks.set(tankId, { id: randomUUID(), answers: new Map() });
+    }
+    this.roundChanged(tankId);
+  }
+
+  respondToRound(tankId: string, userId: string, round: string, answer: number | boolean) {
+    if (!this.canAccess(tankId, userId)) throw new TankError('Tank not found', 404);
+    if (!this.viewers.get(tankId)?.has(userId)) throw new TankError('Connect to the Tank before responding', 409);
+    if (typeof answer === 'boolean') {
+      const check = this.checks.get(tankId);
+      if (!check || check.id !== round) throw new TankError('This ready check has ended', 409);
+      if (check.answers.get(userId) === answer) return;
+      check.answers.set(userId, answer);
+    } else {
+      const poll = this.polls.get(tankId);
+      if (!poll || poll.id !== round || poll.final) throw new TankError('This poll has ended', 409);
+      if (!Number.isInteger(answer) || answer < 0 || answer >= poll.options.length) throw new TankError('Invalid option', 400);
+      if (poll.votes.get(userId) === answer) return;
+      poll.votes.set(userId, answer);
+    }
+    this.roundChanged(tankId);
+  }
+
+  private roundChanged(tankId: string) {
+    for (const uid of this.viewersOf(tankId)) this.hub.send(uid, { type: 'tank.round', tankId });
   }
 
   /** Member of a Tank that is open (container ready), with an enabled account. */
@@ -200,14 +290,14 @@ export class TankService {
   members(tankId: string) {
     const rows = this.db
       .prepare(
-        `SELECT u.id, u.username, u.display_name AS displayName, u.avatar_version AS avatarVersion, m.role, m.joined_at AS joinedAt,
+        `SELECT u.id, u.username, u.display_name AS displayName, u.avatar_version AS avatarVersion, m.role, m.co_host AS coHost, m.joined_at AS joinedAt,
                 u.guest_tank_id IS NOT NULL AS isGuest
          FROM tank_members m JOIN users u ON u.id = m.user_id
          WHERE m.tank_id = ? ORDER BY m.role = 'host' DESC, m.joined_at`,
       )
-      .all(tankId) as unknown as Array<UserSummary & { role: TankRole; joinedAt: number; avatarVersion: number | null; isGuest: number }>;
+      .all(tankId) as unknown as Array<UserSummary & { role: TankRole; coHost: number; joinedAt: number; avatarVersion: number | null; isGuest: number }>;
     const watching = new Set(this.viewersOf(tankId));
-    return rows.map((r) => ({ ...withAvatar(r), isGuest: !!r.isGuest, watching: watching.has(r.id), online: this.hub.isOnline(r.id) }));
+    return rows.map((r) => ({ ...withAvatar(r), coHost: !!r.coHost, isGuest: !!r.isGuest, watching: watching.has(r.id), online: this.hub.isOnline(r.id) }));
   }
 
   /* ---------------- lifecycle ---------------- */
@@ -310,6 +400,8 @@ export class TankService {
       .run(Date.now(), reason, tankId);
     if (res.changes !== 1) return false;
 
+    this.polls.delete(tankId);
+    this.checks.delete(tankId);
     this.log.info({ tankId, reason }, 'tank closed');
     // Before the credentials go and the container is removed, so the stream ends cleanly.
     await this.recordings?.endForTank(tankId, reason).catch((err) => this.log.warn({ err, tankId }, 'could not end recording'));
@@ -444,6 +536,7 @@ export class TankService {
     if (!m || !n) return;
     if (n > 1) return void m.set(userId, n - 1);
     m.delete(userId);
+    this.checks.get(tankId)?.answers.delete(userId);
     this.db.prepare('UPDATE tanks SET last_active_at = ? WHERE id = ?').run(Date.now(), tankId);
     this.notify(tankId, { type: 'tank.updated', tankId });
     this.notifyActivity(userId);
@@ -604,6 +697,7 @@ export class TankService {
       transaction(this.db, () => {
         validate();
         this.db.prepare('UPDATE tanks SET host_id=?, friends_can_join=0 WHERE id=?').run(nextId, tankId);
+        this.db.prepare('UPDATE tank_members SET co_host=0 WHERE tank_id=? AND co_host=1').run(tankId);
         this.db.prepare(`UPDATE tank_members SET role=CASE WHEN user_id=? THEN 'host' ELSE 'guest' END
           WHERE tank_id=? AND user_id IN (?,?)`).run(nextId, tankId, hostId, nextId);
       });
@@ -628,14 +722,16 @@ export class TankService {
     this.notify(tankId, { type: 'tank.updated', tankId });
   }
 
-  /** Host invites friends directly; they get a live notification and an inbox entry. */
-  inviteFriends(tankId: string, hostId: string, userIds: string[]): number {
+  /** Hosts and co-hosts invite their own friends directly; they get a live notification and an inbox entry. */
+  inviteFriends(tankId: string, actorId: string, userIds: string[]): number {
     const tank = this.requireLive(tankId);
-    if (tank.host_id !== hostId) throw new TankError('Only the host can invite people', 403);
-    const by = getUserSummary(this.db, hostId);
+    if (tank.host_id !== actorId && !this.isCoHost(tankId, actorId)) {
+      throw new TankError('Only hosts and co-hosts can invite people', 403);
+    }
+    const by = getUserSummary(this.db, actorId);
     let invited = 0;
     for (const uid of new Set(userIds)) {
-      if (getFriendship(this.db, hostId, uid)?.status !== 'accepted') continue; // friends only
+      if (getFriendship(this.db, actorId, uid)?.status !== 'accepted') continue; // friends only
       if (this.role(tankId, uid)) continue; // already in
       const id = randomUUID();
       const res = this.db
@@ -643,7 +739,7 @@ export class TankService {
           `INSERT OR IGNORE INTO tank_invites (id, tank_id, created_by, kind, invited_user_id, created_at, expires_at)
            VALUES (?, ?, ?, 'direct', ?, ?, ?)`,
         )
-        .run(id, tankId, hostId, uid, Date.now(), tank.expires_at);
+        .run(id, tankId, actorId, uid, Date.now(), tank.expires_at);
       if (res.changes) {
         invited++;
         this.hub.send(uid, { type: 'tank.invite', invite: { id, tank: { id: tankId, name: tank.name }, by } });
@@ -652,12 +748,12 @@ export class TankService {
     return invited;
   }
 
-  /** Users with a pending direct invite to this Tank (for the host's invite picker). */
-  pendingInviteeIds(tankId: string): string[] {
+  /** Co-hosts only see their own outbound invitations. */
+  pendingInviteeIds(tankId: string, sender?: string): string[] {
     return (
       this.db
-        .prepare("SELECT invited_user_id AS id FROM tank_invites WHERE tank_id = ? AND kind = 'direct' AND revoked_at IS NULL")
-        .all(tankId) as Array<{ id: string }>
+        .prepare("SELECT invited_user_id AS id FROM tank_invites WHERE tank_id = ? AND kind = 'direct' AND revoked_at IS NULL AND (? IS NULL OR created_by = ?)")
+        .all(tankId, sender ?? null, sender ?? null) as Array<{ id: string }>
     ).map((r) => r.id);
   }
 
@@ -765,14 +861,17 @@ export class TankService {
     await this.dropMember(tankId, userId);
   }
 
-  /** Host removes a guest: membership, pending invites, live viewing, and their Neko session. */
-  async removeMember(tankId: string, hostId: string, userId: string): Promise<void> {
+  /** Host or co-host removes a viewer: membership, pending invites, live viewing, and their Neko session. */
+  async removeMember(tankId: string, actorId: string, userId: string): Promise<void> {
     const tank = this.requireLive(tankId);
-    if (tank.host_id !== hostId) throw new TankError('Only the host can remove people', 403);
-    if (userId === hostId) throw new TankError("You can't remove yourself. Drain the Tank instead.", 400);
+    if (tank.host_id !== actorId && (!this.isCoHost(tankId, actorId) ||
+        userId === tank.host_id || this.isCoHost(tankId, userId))) {
+      throw new TankError('You cannot remove this member', 403);
+    }
+    if (userId === actorId) throw new TankError("You can't remove yourself. Drain the Tank instead.", 400);
     if (!this.role(tankId, userId)) throw new TankError('Not a member', 404);
     this.hub.send(userId, { type: 'tank.removed', tankId, name: tank.name });
-    if (await this.wipeGuest(userId, 'removed by host')) return;
+    if (await this.wipeGuest(userId, tank.host_id === actorId ? 'removed by host' : 'removed by co-host')) return;
     await this.dropMember(tankId, userId);
   }
 
@@ -811,6 +910,8 @@ export class TankService {
   private async dropMember(tankId: string, userId: string): Promise<void> {
     this.db.prepare('DELETE FROM tank_members WHERE tank_id = ? AND user_id = ?').run(tankId, userId);
     this.db.prepare("DELETE FROM tank_invites WHERE tank_id = ? AND kind = 'direct' AND invited_user_id = ?").run(tankId, userId);
+    this.checks.get(tankId)?.answers.delete(userId);
+    this.polls.get(tankId)?.votes.delete(userId);
     if (this.viewers.get(tankId)?.delete(userId)) this.notifyActivity(userId);
     for (const c of this.hub.connections()) if (c.userId === userId && c.tankId === tankId) c.tankId = undefined;
     this.notify(tankId, { type: 'tank.updated', tankId });

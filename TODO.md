@@ -16,11 +16,13 @@ Delete any ideas that don't fit FishTank. The numbers in parentheses show the su
 
 ### Watch party experience
 
-- [ ] **Co-host permissions (6).** Let trusted members help manage a Tank while the owner retains ownership.
-- [ ] **Picture-in-picture (9).** Keep video visible while using other applications.
-- [ ] **Theater mode (9).** Maximize the viewing area with collapsible controls.
-- [ ] **In-app polls.** Vote on movies, episodes or activities.
-- [ ] **Ready check.** Let the host see who is ready before starting playback.
+- [x] **Co-host permissions (6).** Let trusted members help manage a Tank while the owner retains ownership.
+- [x] **Compact Neko viewer.** Hide duplicate room controls by default and restore the full interface with More tools without reloading playback.
+- [x] **Picture-in-picture (9).** Keep video visible while using other applications.
+- [x] **Theater mode (9).** Maximize the viewing area with collapsible controls.
+- [x] **In-app polls.** Vote on movies, episodes or activities.
+- [x] **Spinning wheel.** Enter a list of options and spin the wheel to select one at random. Synchronize the animation so everyone watching the Tank, including guests, sees the wheel spin and land on the same option at the same time.
+- [x] **Ready check.** Let the host see who is ready before starting playback.
 
 ### Scheduling and social features
 

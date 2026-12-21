@@ -215,6 +215,7 @@ export function redactCodes(url: string): string {
 /** The few API calls a temporary guest may make (default deny). */
 export function guestMayUse(method: string, path: string, tankId: string): boolean {
   if (method === 'GET' && (path === '/api/me' || path === '/api/ws' || path === `/api/tanks/${tankId}` || path.startsWith('/api/avatars/'))) return true;
+  if (method === 'POST' && path === `/api/tanks/${tankId}/response`) return true;
   if (method === 'POST' && (path === '/api/auth/logout' || path === `/api/tanks/${tankId}/leave`)) return true;
   return false;
 }

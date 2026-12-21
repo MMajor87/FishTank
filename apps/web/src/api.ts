@@ -86,6 +86,7 @@ export interface FriendTank {
 }
 
 export interface TankMember extends UserSummary {
+  coHost: boolean;
   role: 'host' | 'guest';
   /** A temporary guest (no account, watch only). */
   isGuest: boolean;
@@ -95,6 +96,9 @@ export interface TankMember extends UserSummary {
 }
 
 export interface TankDetail {
+  poll?: { id: string; question: string; options: string[]; counts: number[]; choice: number | null; closed: boolean } | null;
+  readyCheck?: { id: string; answers: Record<string, boolean> } | null;
+  coHost?: boolean;
   canAnnounce?: boolean;
   tank: {
     id: string;
@@ -337,6 +341,12 @@ export const api = {
     request<{ tank: { id: string; name: string; status: TankStatus } }>('POST', '/tanks', { name, ...options }),
   friendsTanks: () => request<{ tanks: FriendTank[] }>('GET', '/tanks/friends'),
   joinFriendTank: (id: string) => request<{ tankId: string }>('POST', `/tanks/${id}/join`, {}),
+  manageRound: (id: string, body: { kind: 'poll' | 'ready'; endId?: string; question?: string; options?: string[] }) =>
+    request<{ ok: true }>('POST', `/tanks/${id}/round`, body),
+  respondToRound: (id: string, round: string, answer: boolean | number) =>
+    request<{ ok: true }>('POST', `/tanks/${id}/response`, { round, answer }),
+  setCoHost: (id: string, userId: string, enabled: boolean) =>
+    request<{ ok: true }>('PUT', `/tanks/${id}/co-host`, { userId, enabled }),
   transferHost: (id: string, userId: string) => request<{ ok: true }>('POST', `/tanks/${id}/host`, { userId }),
   setFriendsCanJoin: (id: string, friendsCanJoin: boolean) => request<{ ok: true }>('PATCH', `/tanks/${id}`, { friendsCanJoin }),
   tank: (id: string, signal?: AbortSignal) => request<TankDetail>('GET', `/tanks/${id}`, undefined, signal),

@@ -5,6 +5,7 @@ import { sendRealtime, useRealtimeEvent } from './realtime.ts';
 import { Link, navigate } from './router.tsx';
 import { Avatar } from './Avatar.tsx';
 import { useViewerRecovery } from './useViewerRecovery.ts';
+import { RoomActivities } from './RoomActivities.tsx';
 import { SideCard } from './SideCard.tsx';
 
 const REASONS: Record<string, string> = {
@@ -19,6 +20,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
   const [detail, setDetail] = useState<TankDetail | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [removed, setRemoved] = useState(false);
+  const [theater, setTheater] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem('ft.tankPanel') === 'collapsed';
@@ -69,6 +71,24 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
     setSrc(d.embedUrl ?? null);
   }, () => setNotFound(true));
 
+  useEffect(() => {
+    if (!theater || !src) return;
+    const origin = new URL(src, location.href).origin;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !document.fullscreenElement) setTheater(false);
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin === origin && event.source === viewer.frame.current?.contentWindow &&
+          event.data === 'fishtank:exit-theater') setTheater(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [theater, src, viewer.frame]);
+
   // Tell the server this tab is watching (drives idle detection and "watching" badges).
   useEffect(() => {
     if (status !== 'open') return;
@@ -82,7 +102,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
       load();
     }
     if (e.type === 'tank.updated' && e.tankId === id && e.reconnect) sessionRole.current = undefined;
-    if ((e.type === 'tank.updated' || e.type === 'tank.closed' || e.type === 'tank.recording') && e.tankId === id) load();
+    if ((e.type === 'tank.updated' || e.type === 'tank.closed' || e.type === 'tank.round' || e.type === 'tank.recording') && e.tankId === id) load();
     if (e.type === 'tank.removed' && e.tankId === id) setRemoved(true);
     if (e.type === 'friends.changed') loadRelations();
   });
@@ -92,7 +112,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
       <main className="page">
         <section className="card">
           <h2>You were removed from this Tank</h2>
-          <p className="muted">The host removed you. Ask them for a new invite if that was a mistake.</p>
+          <p className="muted">Ask the host for a new invite if that was a mistake.</p>
           <Link to="/">← Back home</Link>
         </section>
       </main>
@@ -124,10 +144,19 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
   const isHost = detail.role === 'host';
   const watchingCount = (detail.members ?? []).filter((m) => m.watching).length;
   const rec = detail.recording ?? null;
+  const prompt = detail.readyCheck && detail.readyCheck.answers[me] === undefined ? 'Ready check'
+    : detail.poll && !detail.poll.closed && detail.poll.choice === null ? 'Vote in poll' : null;
 
   return (
-    <div className={`tank-layout${collapsed ? ' collapsed' : ''}`}>
+    <div className={`tank-layout${collapsed ? ' collapsed' : ''}${theater ? ' theater' : ''}`}>
       <div className="tank-stage">
+        {prompt && (collapsed || theater) && (
+          <button className="round-prompt small-btn" onClick={() => {
+            setTheater(false);
+            setCollapsed(false);
+            requestAnimationFrame(() => document.getElementById('activities')?.scrollIntoView({ block: 'nearest' }));
+          }}>{prompt}</button>
+        )}
         {rec?.active && (
           <div className="stage-rec">
             <RecBadge startedAt={rec.active.startedAt} stopAt={rec.active.stopAt} />
@@ -145,7 +174,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
               className="tank-frame"
               src={src}
               title={`Tank: ${detail.tank.name}`}
-              allow="autoplay; fullscreen; clipboard-read; clipboard-write"
+              allow="autoplay; fullscreen; picture-in-picture; clipboard-read; clipboard-write"
               referrerPolicy="no-referrer"
             />
           </>
@@ -171,6 +200,18 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
           <span aria-hidden>{collapsed ? '‹' : '›'}</span>
           <span className="sr-only rail-label">{collapsed ? 'Show room panel' : 'Hide room panel'}</span>
         </button>
+        <button
+          type="button"
+          className="theater-toggle"
+          aria-pressed={theater}
+          title={theater ? 'Exit theater mode (Esc)' : 'Theater mode'}
+          onClick={() => setTheater(value => !value)}
+        >
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d={theater ? 'M2 7h5V2m6 0v5h5M2 13h5v5m6 0v-5h5' : 'M7 3H2v5m16 0V3h-5M2 12v5h5m6 0h5v-5'} />
+          </svg>
+          <span>{theater ? 'Exit theater mode' : 'Theater mode'}</span>
+        </button>
         {collapsed && rec?.active && <span className="rec-dot rail-rec" title="Being recorded" />}
         {collapsed && (
           <span className="rail-count" title={`${watchingCount} watching`}>
@@ -180,7 +221,8 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
         )}
       </div>
 
-      <aside className="tank-side" id="tank-side" hidden={collapsed}>
+      <aside className="tank-side" id="tank-side" hidden={collapsed || theater}>
+        {status === 'open' && <RoomActivities detail={detail} me={me} refresh={load} />}
         <SideCard
           id="room"
           title={detail.tank.name}
@@ -192,12 +234,13 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
         >
           <p className="muted small">
             {isHost
-              ? "You are the host. Others can only control the browser once you hand it over or unlock controls in the browser's menu. Guests (no account) can only watch."
+              ? "You are the host. Open More tools in the viewer to hand over browser control or unlock it for members. Temporary guests can only watch."
               : asGuest
                 ? "You're watching as a guest, so you can't control the browser. Your guest pass ends when you close this page or the Tank is drained."
                 : 'The host controls the browser. Ask them to hand you control.'}{' '}
             Logins inside this browser are visible to everyone in the room and are wiped when it's drained.
           </p>
+          {detail.coHost && <p className="small">You are a co-host. You can invite your friends and remove viewers other than the host and co-hosts.</p>}
           <Members detail={detail} me={me} tankId={id} isHost={isHost} rel={rel} onChange={load} onFriendsChange={loadRelations} />
         </SideCard>
 
@@ -205,7 +248,7 @@ export function TankPage({ id, me, asGuest = false }: { id: string; me: string; 
 
         {rec?.canShare && <WatchTogetherCard tankId={id} rec={rec} guests={(detail.members ?? []).filter((m) => m.isGuest).length} />}
 
-        {isHost && <InvitePanel tankId={id} detail={detail} rel={rel} onInvited={load} />}
+        {(isHost || detail.coHost) && <InvitePanel key={detail.role} tankId={id} detail={detail} rel={rel} onInvited={load} />}
 
         <div className="card">
           {isHost ? (
@@ -545,6 +588,7 @@ function Members({
               {m.displayName}
               {m.id === me && <span className="muted small"> (you)</span>}
             </span>
+            {m.coHost && <span className="badge">co-host</span>}
             {m.role === 'host' && <span className="badge">host</span>}
             {m.isGuest && <span className="badge" title="No account: watch only, removed when they leave">guest</span>}
             {m.id !== me && !m.isGuest && rel && ['none', 'received'].includes(relationTo(rel, m.id)) && (
@@ -554,7 +598,21 @@ function Members({
             )}
             {isHost && !m.isGuest && m.role !== 'host' && (
               <button className="link small" onClick={async () => {
-                if (!confirm(`Make ${m.displayName} the host? You will both reconnect. Friend drop-in will turn off. Existing invitations stay valid.`)) return;
+                const message = m.coHost
+                  ? `Remove co-host permissions from ${m.displayName}? Existing invitations stay valid.`
+                  : `Make ${m.displayName} a co-host? They can invite their friends and remove ordinary viewers.`;
+                if (!confirm(message)) return;
+                try {
+                  await api.setCoHost(tankId, m.id, !m.coHost);
+                  onChange();
+                } catch (e) {
+                  setNote({ text: e instanceof ApiError ? e.message : 'Could not change co-host permissions', error: true });
+                }
+              }}>{m.coHost ? 'Revoke co-host' : 'Make co-host'}</button>
+            )}
+            {isHost && !m.isGuest && m.role !== 'host' && (
+              <button className="link small" onClick={async () => {
+                if (!confirm(`Make ${m.displayName} the host? You will both reconnect. Friend drop-in will turn off and co-host permissions will reset. Existing invitations stay valid.`)) return;
                 try {
                   await api.transferHost(tankId, m.id);
                   onChange();
@@ -563,12 +621,13 @@ function Members({
                 }
               }}>Make host</button>
             )}
-            {isHost && m.role !== 'host' && (
+            {(isHost || (detail.coHost && !m.coHost)) && m.role !== 'host' && m.id !== me && (
               <button
                 className="link danger small"
                 onClick={async () => {
                   if (!confirm(`Remove ${m.displayName} from this Tank? Their stream is cut off immediately.${m.isGuest ? ' Their guest pass ends.' : ''}`)) return;
-                  await api.removeTankMember(tankId, m.id).catch(() => {});
+                  await api.removeTankMember(tankId, m.id).catch(e =>
+                    setNote({ text: e instanceof ApiError ? e.message : 'Could not remove member', error: true }));
                   onChange();
                 }}
               >
@@ -662,7 +721,10 @@ function FriendMenu({
 function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detail: TankDetail; rel: Relations | null; onInvited: () => void }) {
   const [link, setLink] = useState<{ id: string; link: string; code: string; maxUses: number } | null>(null);
   const [codes, setCodes] = useState<TankCode[]>([]);
-  const loadCodes = () => api.tankCodes(tankId).then((r) => setCodes(r.codes), () => {});
+  const owner = detail.role === 'host';
+  const loadCodes = () => {
+    if (owner) void api.tankCodes(tankId).then((r) => setCodes(r.codes), () => {});
+  };
   useRealtimeEvent(e => { if (e.type === 'party.changed') loadCodes(); });
   // Members change when someone uses a link, so refresh the use counts with them.
   useEffect(() => {
@@ -713,7 +775,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
 
   return (
     <SideCard id="invite" title="Invite">
-      <label className="check-row">
+      {owner && <label className="check-row">
         <input
           type="checkbox"
           checked={!!detail.tank.friendsCanJoin}
@@ -730,10 +792,10 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
         <span>
           Friends can drop in
           <span className="muted small block">
-            {detail.tank.friendsCanJoin ? 'Your friends see this Tank on their home page and can join without an invite.' : 'Only people you invite can see or join.'}
+            {detail.tank.friendsCanJoin ? 'Your friends see this Tank on their home page and can join without an invite.' : 'New viewers need an invitation or link.'}
           </span>
         </span>
-      </label>
+      </label>}
       <div className="group">
         <h3>Friends</h3>
         {candidates.length === 0 ? (
@@ -758,7 +820,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
         )}
       </div>
 
-      <div className="group">
+      {owner && <div className="group">
         <h3>Invite link</h3>
         <p className="muted small">Regular links also let people watch as temporary guests.</p>
         <div className="row">
@@ -828,7 +890,7 @@ function InvitePanel({ tankId, detail, rel, onInvited }: { tankId: string; detai
             </ul>
           </>
         )}
-      </div>
+      </div>}
       {error && <p className="error">{error}</p>}
     </SideCard>
   );

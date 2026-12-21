@@ -1,0 +1,38 @@
+/* Keep the native controls mounted so switching layouts never replaces the player. */
+#neko > main { min-width: 0; }
+html.ft-compact #neko { height: 100dvh; max-height: 100dvh; }
+html.ft-compact #neko > main { height: 100%; overflow: hidden; }
+html.ft-compact #neko .video-container { min-height: 0; flex: 1 1 0; }
+html.ft-compact #neko [data-testid="header"],
+html.ft-compact #neko [data-testid="side"],
+html.ft-compact #neko [data-testid="room-bar"] > :first-child,
+html.ft-compact #neko [data-testid="room-bar"] > :last-child > :not(:nth-child(2)) {
+  display: none;
+}
+html.ft-compact #neko [data-testid="room-bar"] {
+  display: flex;
+  height: 46px;
+  background: #081826;
+  color: #d8ebf3;
+  border-top: 1px solid #234253;
+}
+html.ft-compact #neko [data-testid="room-bar"] > :last-child {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+html.ft-compact #neko input[type="range"] {
+  width: clamp(42px, 100vw - 280px, 150px);
+}
+@media (min-width: 481px) and (max-width: 580px) {
+  html.ft-compact #neko input[type="range"] { width: 100px; }
+}
+@media (max-width: 320px) {
+  html.ft-compact #neko [data-testid="room-bar"] li:has(input[type="checkbox"]:disabled) { display: none; }
+}
+#neko [data-ft-pip][aria-pressed="true"] { color: #081826; background: #89e8db; }
+.ft-playback-message:not(:empty) {
+  position: fixed; z-index: 2147483645; bottom: 56px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 90%; padding: 8px 12px; border-radius: 8px;
+  color: white; background: #081826ed; font: 14px/1.5 system-ui; pointer-events: none;
+}

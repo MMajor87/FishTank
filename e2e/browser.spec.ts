@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mkdtempSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../apps/server/src/app.ts';
@@ -11,6 +12,24 @@ import { randomUUID } from 'node:crypto';
 import { FakeOrchestrator } from '../apps/server/test/fake-orchestrator.ts';
 
 test.use({ channel: process.env.BROWSER_CHANNEL || undefined, hasTouch: true });
+
+test('shared wheel works offline and lands on the announced choice', async ({ page }) => {
+  await page.context().setOffline(true);
+  await page.goto(pathToFileURL(join(process.cwd(), 'apps/server/src/wheel.html')).href);
+  const choices = page.getByRole('textbox');
+  const spin = page.getByRole('button', { name: 'Spin the wheel' });
+  await choices.fill('Comedy\n comedy ');
+  await expect(spin).toBeDisabled();
+  const names = ['Comedy', 'Drama', 'Adventure'];
+  await choices.fill(names.join('\n'));
+  await spin.click();
+  const disc = page.locator('canvas');
+  await expect.poll(() => disc.evaluate(el => el.getAnimations().length)).toBe(1);
+  await expect(page.locator('output')).toHaveText(/^Winner: /, { timeout: 7000 });
+  const angle = await disc.evaluate(el => parseFloat(el.style.transform.slice(7)));
+  await expect(page.locator('output')).toHaveText('Winner: ' + names[Math.floor((360 - angle) / 120)]);
+  await expect(spin).toBeEnabled();
+});
 
 test('host schedules, updates and cancels a Discord party, then sends a member-only invite', async ({ page, browser }) => {
   const db = openDb(':memory:');
@@ -214,8 +233,44 @@ test('register, host a Tank, admit a guest, record and play video', async ({ pag
     await member.context().addCookies([{ name: SESSION_COOKIE, value: createSession(db, memberId, 1), url: origin }]);
     await member.goto(page.url());
     await expect(member.locator('.tank-frame')).toBeVisible();
+    const originalViewer = await member.locator('.tank-frame').getAttribute('src');
+    page.once('dialog', d => d.accept());
+    await page.getByRole('button', { name: 'Make co-host', exact: true }).click();
+    await expect(member.getByText(/You are a co-host/)).toBeVisible();
+    await expect(member.locator('#side-invite')).toBeVisible();
+    await expect(member.getByRole('button', { name: 'Create link' })).toHaveCount(0);
+    await expect(member.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(1);
+    await expect(member.getByRole('button', { name: 'Drain the Tank' })).toHaveCount(0);
+    page.once('dialog', d => d.accept());
+    await page.getByRole('button', { name: 'Revoke co-host' }).click();
+    await expect(member.locator('#side-invite')).toHaveCount(0);
+    expect(await member.locator('.tank-frame').getAttribute('src')).toBe(originalViewer);
+    await page.getByRole('button', { name: 'New poll' }).click();
+    await page.getByLabel('Poll question').fill('Which movie?');
+    await page.getByLabel('Option 1', { exact: true }).fill('Movie A');
+    await page.getByLabel('Option 2', { exact: true }).fill('Movie B');
+    await page.getByRole('button', { name: 'Start poll' }).click();
+    await guest.getByRole('button', { name: /Movie B/ }).click();
+    await expect(page.locator('.poll-choice').last().locator('strong')).toHaveText('1');
+    await page.getByRole('button', { name: 'Close poll' }).click();
+    await expect(guest.getByRole('button', { name: /Movie B/ })).toBeDisabled();
+    await page.getByRole('button', { name: 'Start ready check' }).click();
+    for (const viewer of [guest, member, page]) await viewer.getByRole('button', { name: "I'm ready" }).click();
+    await expect(page.getByText(/everyone is ready/)).toBeVisible();
+    await page.getByRole('button', { name: 'End ready check' }).click();
+    await expect(guest.locator('.ready-list')).toHaveCount(0);
     await page.getByRole('button', { name: 'Hide room panel' }).tap();
     await expect(page.locator('.tank-side')).toBeHidden();
+    const theater = page.getByRole('button', { name: 'Theater mode', exact: true });
+    const hostVideo = await page.locator('.tank-frame').elementHandle();
+    await theater.tap();
+    await expect(page.locator('.topbar')).toBeHidden();
+    await expect(page.locator('.tank-side')).toBeHidden();
+    await expect(page.locator('.tank-stage')).toHaveJSProperty('clientHeight', page.viewportSize()!.height);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.topbar')).toBeVisible();
+    await expect(page.locator('.tank-side')).toBeHidden();
+    expect(await hostVideo!.evaluate(el => el.isConnected)).toBe(true);
     await page.getByRole('button', { name: 'Show room panel' }).tap();
     await expect(page.getByRole('button', { name: 'Add friend', exact: true })).toBeVisible();
     await checkWidth(320, 700);
@@ -223,6 +278,10 @@ test('register, host a Tank, admit a guest, record and play video', async ({ pag
     await checkWidth(768, 1024);
     await page.getByLabel('Who can replay this?').selectOption('participants');
     await page.locator('#side-record').getByRole('button', { name: 'Record', exact: true }).click();
+    await theater.tap();
+    await expect(page.locator('.stage-rec')).toBeVisible();
+    await page.getByRole('button', { name: 'Exit theater mode' }).tap();
+    await expect(page.locator('.tank-side')).toBeVisible();
     await expect(guest.locator('.stage-rec')).toBeVisible();
     const id = String(db.prepare('SELECT id FROM recordings').get()!.id);
     page.once('dialog', d => d.accept());

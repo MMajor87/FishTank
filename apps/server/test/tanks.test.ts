@@ -64,6 +64,101 @@ test('preset options apply at creation and reject unsafe or oversized settings',
   await app.tanks.close(id, 'test');
 });
 
+test('room polls and ready checks enforce roles, presence, one answer and round boundaries', async () => {
+  const host = makeUser('poll-owner'), member = makeUser('poll-member'), outsider = makeUser('poll-away');
+  const id = await openTank(host);
+  befriend(host, member);
+  app.tanks.joinAsFriend(id, member.id);
+  const base = '/tanks/' + id;
+  const manage = (u: U, payload: object) => call(u, 'POST', base + '/round', payload);
+  const respond = (u: U, round: string, answer: number | boolean) => call(u, 'POST', base + '/response', { round, answer });
+  const view = async (u: U) => (await call(u, 'GET', base)).json();
+  const poll = { kind: 'poll', question: 'Which movie?', options: ['First', 'Second'] };
+  assert.equal((await manage(outsider, poll)).statusCode, 404);
+  assert.equal((await manage(member, poll)).statusCode, 403);
+  assert.equal((await manage(host, { ...poll, options: ['First', ' first '] })).statusCode, 400);
+  assert.equal((await manage(host, poll)).statusCode, 200);
+  assert.equal((await manage(host, poll)).statusCode, 409);
+  const round = (await view(host)).poll.id;
+  assert.equal((await respond(member, round, 0)).statusCode, 409);
+  assert.equal((await respond(outsider, round, 0)).statusCode, 404);
+  app.tanks.join(id, member.id);
+  app.tanks.join(id, member.id);
+  assert.equal((await respond(member, round, 2)).statusCode, 400);
+  assert.equal((await respond(member, round, 0)).statusCode, 200);
+  assert.equal((await respond(member, round, 1)).statusCode, 200);
+  assert.deepEqual((await view(host)).poll.counts, [0, 1]);
+  assert.equal((await view(host)).poll.choice, null);
+  assert.equal((await view(member)).poll.choice, 1);
+  app.tanks.setCoHost(id, host.id, member.id, true);
+  assert.equal((await manage(member, { kind: 'ready' })).statusCode, 200);
+  const check = (await view(host)).readyCheck.id;
+  assert.equal((await respond(member, check, false)).statusCode, 200);
+  assert.equal((await view(host)).readyCheck.answers[member.id], false);
+  await respond(member, check, true);
+  app.tanks.leave(id, member.id);
+  assert.equal((await view(host)).readyCheck.answers[member.id], true);
+  app.tanks.leave(id, member.id);
+  assert.deepEqual((await view(host)).readyCheck.answers, {});
+  app.tanks.join(id, member.id);
+  assert.equal((await manage(member, { kind: 'poll', endId: round })).statusCode, 200);
+  assert.equal((await respond(member, round, 0)).statusCode, 409);
+  await manage(host, poll);
+  assert.equal((await respond(member, round, 1)).statusCode, 409);
+  assert.equal((await manage(host, { kind: 'ready', endId: check })).statusCode, 200);
+  assert.equal((await respond(member, check, true)).statusCode, 409);
+  await app.tanks.close(id, 'test');
+  assert.deepEqual(app.tanks.participation(id, host.id), { poll: null, readyCheck: null });
+});
+
+test('co-hosts can invite and moderate only while delegated, without Neko admin access', async () => {
+  const owner = makeUser('delegate-owner'), helper = makeUser('delegate-helper');
+  const other = makeUser('delegate-other'), viewer = makeUser('delegate-viewer');
+  const friend = makeUser('delegate-friend'), stranger = makeUser('delegate-stranger');
+  const id = await openTank(owner);
+  const base = `/tanks/${id}`;
+  for (const u of [helper, other, viewer]) {
+    befriend(owner, u);
+    app.tanks.joinAsFriend(id, u.id);
+  }
+  befriend(helper, friend);
+  const assign = (actor: U, user: U, enabled = true) => call(actor, 'PUT', base + '/co-host', { userId: user.id, enabled });
+  const kick = (user: U) => call(helper, 'DELETE', base + '/members/' + user.id);
+  const invite = () => call(helper, 'POST', base + '/invites', { userIds: [friend.id, stranger.id] });
+  assert.equal((await assign(helper, helper)).statusCode, 403);
+  assert.equal((await assign(owner, owner)).statusCode, 400);
+  assert.equal((await assign(owner, friend)).statusCode, 400);
+  assert.equal((await invite()).statusCode, 403);
+  assert.equal((await assign(owner, helper)).statusCode, 200);
+  assert.equal((await assign(owner, other)).statusCode, 200);
+  assert.equal((await assign(helper, viewer)).statusCode, 403);
+  await signIn(helper, id);
+  assert.equal(orch.members.get(id)!.get(helper.username)!.kind, 'member');
+  assert.equal((await kick(owner)).statusCode, 403);
+  assert.equal((await kick(other)).statusCode, 403);
+  assert.equal((await kick(viewer)).statusCode, 200);
+  assert.equal(app.tanks.role(id, viewer.id), null);
+  assert.equal((await invite()).json().invited, 1);
+  assert.deepEqual((await call(helper, 'GET', base)).json().pendingInvitees, [friend.id]);
+  assert.deepEqual((await call(other, 'GET', base)).json().pendingInvitees, []);
+  assert.equal((await call(helper, 'DELETE', base)).statusCode, 403);
+  assert.equal((await call(helper, 'POST', base + '/host', { userId: other.id })).statusCode, 403);
+  assert.equal((await call(helper, 'PATCH', base, { friendsCanJoin: false })).statusCode, 403);
+  assert.equal((await call(helper, 'POST', base + '/codes', {})).statusCode, 403);
+  assert.equal((await assign(owner, helper, false)).statusCode, 200);
+  assert.equal((await invite()).statusCode, 403);
+  assert.equal((await assign(owner, helper)).statusCode, 200);
+  await app.tanks.leaveTank(id, helper.id);
+  app.tanks.joinAsFriend(id, helper.id);
+  assert.equal((await invite()).statusCode, 403);
+  await assign(owner, helper);
+  await app.tanks.transferHost(id, owner.id, other.id);
+  assert.equal(app.tanks.isCoHost(id, other.id), false);
+  assert.equal(app.tanks.isCoHost(id, helper.id), false);
+  assert.equal((await invite()).statusCode, 403);
+  await app.tanks.close(id, 'test');
+});
+
 test('host handoff replaces both Neko sessions and keeps the same Tank', async () => {
   const host = makeUser('initial-host');
   const next = makeUser('next-host');
@@ -739,6 +834,7 @@ test('guests: TANK links make watch-only temporary guests, wiped on leave, disco
 
   // 1) Joins with a random name, watch-only Neko login.
   const g1 = await join();
+  assert.equal((await call(host, 'PUT', `/tanks/${id}/co-host`, { userId: g1.id, enabled: true })).statusCode, 400);
   const me = (await call(g1, 'GET', '/me')).json().user;
   assert.equal(me.guestTankId, id);
   assert.match(me.displayName, /^[A-Z][a-z]+ [A-Z][a-z]+ \d\d$/);
