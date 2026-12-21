@@ -1,3 +1,5 @@
+body > .ft-shutter { position:fixed; bottom:6px; right:8px; z-index:2147483645; list-style:none; }
+#neko .ft-shutter { flex:none; }
 /* Keep the native controls mounted so switching layouts never replaces the player. */
 #neko > main { min-width: 0; }
 html.ft-compact #neko { height: 100dvh; max-height: 100dvh; }
@@ -22,10 +24,14 @@ html.ft-compact #neko [data-testid="room-bar"] > :last-child {
   align-items: center;
 }
 html.ft-compact #neko input[type="range"] {
-  width: clamp(42px, 100vw - 280px, 150px);
+  width: clamp(42px, 100vw - 324px, 150px);
 }
-@media (min-width: 481px) and (max-width: 580px) {
-  html.ft-compact #neko input[type="range"] { width: 100px; }
+@media (min-width: 481px) and (max-width: 660px) {
+  html.ft-compact #neko input[type="range"] { width: clamp(42px, 100vw - 490px, 150px); }
+}
+@media (max-width: 360px), (min-width: 481px) and (max-width: 530px) {
+  html.ft-compact #neko [data-testid="room-bar"] ul:has(.ft-shutter) button { padding-inline: 0; }
+  html.ft-compact #neko [data-testid="room-bar"] li:has(input[type="checkbox"]) label { margin-inline: 0; }
 }
 @media (max-width: 320px) {
   html.ft-compact #neko [data-testid="room-bar"] li:has(input[type="checkbox"]:disabled) { display: none; }

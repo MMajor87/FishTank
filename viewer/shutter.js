@@ -1,26 +1,52 @@
 ﻿// FishTank controls live inside the viewer so requests use its authenticated
 // Neko session. The server decides who controls the desktop and receives media.
 document.addEventListener('DOMContentLoaded', () => {
-  const host = document.createElement('div');
-  const root = host.attachShadow({ mode: 'open' });
+  const host = document.createElement('li');
+  host.className = 'ft-shutter';
+  const container = document.createElement('div');
+  host.append(container);
+  const root = container.attachShadow({ mode: 'open' });
   root.innerHTML = `<style>
     :host { font: 600 13px/1.4 system-ui; color: white }
     [hidden] { display:none !important }
-    aside { position:fixed; top:8px; right:8px; z-index:2147483645; text-align:right; max-width:80vw }
+    :host { display:flex; align-items:center }
+    aside { position:fixed; bottom:58px; right:8px; z-index:2147483645; text-align:right; max-width:80vw; pointer-events:none }
     button, output { color:inherit; font:inherit; background:#102b3cef; border:1px solid #65cfc6;
       border-radius:9px; padding:7px 12px; box-shadow:0 2px 8px #0005 }
-    button { cursor:pointer }
+    button { cursor:pointer; display:flex; align-items:center; justify-content:center; width:34px; height:34px;
+      padding:0; color:#bdece9; border-color:transparent; background:transparent; box-shadow:none }
+    :host([data-floating]) button { background:#102b3c }
+    button:disabled { opacity:.55 }
     button:hover { background:#1a4857 }
-    button[aria-pressed=true] { background:#7c3814; border-color:#ffd696 }
+    button[aria-pressed=true] { background:#7c3814; color:#ffd696; border-color:#ffd696 }
+    button[aria-pressed=false] .slash { display:none }
     output:not(:empty) { display:block; margin-top:6px; max-width:260px }
     output:empty { display:none }
     section { position:fixed; inset:0; background:#071724; display:grid; place-content:center;
       z-index:2147483644; text-align:center; padding:12px; font-size:16px }
     strong { font-size:24px; color:#78ecd2 }
   </style>
-  <aside><button hidden type="button">Close shutter</button><output role="status"></output></aside>
+  <button hidden type="button" aria-label="Close shutter" title="Close shutter">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+      <path class="slash" d="M3 3L21 21"/>
+    </svg>
+  </button>
+  <aside><output role="status"></output></aside>
   <section hidden><strong>Shutter closed</strong>Sharing will resume when the controller reopens it.</section>`;
-  document.body.append(host);
+  // Neko remounts its controls on reconnect and hides the bar in full mobile mode.
+  function placeShutter() {
+    const bar = document.querySelector('#neko [data-testid="room-bar"]');
+    const controls = bar?.querySelector('[data-testid="mute"]')?.closest('ul');
+    const toolbar = bar?.offsetHeight && controls;
+    const parent = toolbar || document.body;
+    container.toggleAttribute('data-floating', !toolbar);
+    if (host.parentNode !== parent) parent.append(host);
+  }
+  placeShutter();
+  new MutationObserver(placeShutter).observe(document.body, { childList:true, subtree:true });
+  window.addEventListener('resize', placeShutter);
+  new MutationObserver(placeShutter).observe(document.documentElement, { attributes:true, attributeFilter:['class'] });
   const button = root.querySelector('button');
   const notice = root.querySelector('output');
   const cover = root.querySelector('section');
@@ -48,9 +74,10 @@ document.addEventListener('DOMContentLoaded', () => {
       button.hidden = !state.controller;
       button.disabled = false;
       button.setAttribute('aria-pressed', String(closed));
-      button.textContent = closed ? 'Shutter closed · Resume sharing' : 'Close shutter';
+      button.title = closed ? 'Resume sharing' : 'Close shutter';
+      button.setAttribute('aria-label', button.title);
       if (changing || closed || !state.controller) warning = '';
-      notice.textContent = closed && state.controller ? 'Only you can see and hear the stream.' : warning;
+      notice.textContent = closed && state.controller ? 'Shutter closed. Only you can see and hear the stream.' : warning;
     } catch (error) {
       button.disabled = true;
       if (changing || closed || !button.hidden) {

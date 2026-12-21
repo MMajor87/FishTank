@@ -119,7 +119,19 @@ try {
   await tab.waitForFunction(() => window.pc?.connectionState === 'connected', null, { timeout: 25000 });
   assert.ok((await page.request.post(room + 'control/give/' + id)).ok());
   assert.equal((await shutter(page, true)).status(), 403);
-  await tab.getByRole('button', { name: 'Close shutter' }).click({ timeout: 8000 });
+  const shutterButton = tab.getByTestId('room-bar').getByRole('button', { name: 'Close shutter' });
+  await shutterButton.waitFor({ timeout: 8000 });
+  for (const width of [320, 360, 375, 390, 430, 480, 481, 500, 531, 580, 640, 768, 1080]) {
+    await tab.setViewportSize({ width, height: 500 });
+    const volume = await tab.getByRole('slider', { name: 'Volume' }).boundingBox();
+    const eye = await shutterButton.boundingBox();
+    const connection = await tab.locator('summary[title="Connection"]').boundingBox();
+    const tools = await tab.getByRole('button', { name: 'More tools' }).boundingBox();
+    const controls = await tab.getByTestId('room-bar').locator('ul').filter({ has: tab.locator(".ft-shutter") }).boundingBox();
+    assert.ok(tools.x + tools.width <= controls.x && volume.x + volume.width <= eye.x && eye.x + eye.width <= connection.x &&
+      eye.y >= 450 && eye.y + eye.height <= 500, 'Shutter layout at ' + width + ': ' + JSON.stringify({ volume, eye, connection }));
+  }
+  await shutterButton.click({ timeout: 8000 });
   await page.getByText('Shutter closed', { exact: true }).waitFor({ timeout: 8000 });
   await page.request.post(room + 'control/take');
   assert.equal((await shutter(page, false)).status(), 403);

@@ -99,7 +99,7 @@ Polls and ready checks are temporary. Closing the Tank or restarting the server 
 ### Privacy shutter
 
 In a Tank using the [custom viewer](#viewer-diagnostics-optional), take browser control
-and select **Close shutter** at the top right. Stop any active recording first.
+and select the **Close shutter** eye icon beside the volume slider in the bottom toolbar. Stop any active recording first.
 **Wait for the viewer to confirm that the shutter is closed before typing.**
 If confirmation fails, keep sensitive information off screen.
 
